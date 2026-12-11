@@ -3,6 +3,7 @@
 #include "card.h"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -11,17 +12,21 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
 #include <QMessageBox>
 #include <QSaveFile>
+#include <QSignalBlocker>
+#include <QTimer>
 #include <QToolBar>
-#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <functional>
 
 using namespace patch;
 
@@ -35,9 +40,26 @@ static QString argsText(Line l)
     return formatLine(l).mid(l.command.size() + 1);
 }
 
+// Rows can be dragged to a new place; the editor then puts the document in the same order
+class RowTree : public QTreeWidget {
+public:
+    std::function<void()> dropped;
+
+protected:
+    void dropEvent(QDropEvent *e) override
+    {
+        QTreeWidget::dropEvent(e);
+        if (dropped)
+            dropped();
+    }
+};
+
 PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
 {
-    m_tree = new QTreeWidget;
+    auto *tree = new RowTree;
+    m_tree = tree;
+    m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_tree->setDragDropMode(QAbstractItemView::InternalMove);
     m_tree->setRootIsDecorated(false);
     m_tree->setUniformRowHeights(true);
     m_tree->setAlternatingRowColors(true);
@@ -51,14 +73,38 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *it) { edit(m_tree->indexOfTopLevelItem(it), false); });
     connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *it, int column) {
-        Line &l = m_doc.lines[m_tree->indexOfTopLevelItem(it)];
+        const int row = m_tree->indexOfTopLevelItem(it);
         const bool on = it->checkState(0) == Qt::Checked;
-        if (column != 0 || l.kind != Kind::Command || l.enabled == on)
+        if (column != 0 || m_doc.lines[row].kind != Kind::Command || m_doc.lines[row].enabled == on)
             return;
-        l.enabled = on;
-        l.raw.clear();
-        setDirty(true);
+        // A click on the checkbox of one of several selected rows switches them all
+        QList<int> rows = selectedRows();
+        if (!rows.contains(row))
+            rows = {row};
+        setRowsEnabled(rows, on);
     });
+    // After a drag the list is in the new order: put the document in the same one
+    tree->dropped = [this] {
+        if (m_tree->topLevelItemCount() != m_doc.lines.size()) {
+            // Not a plain reorder: the document is the truth, redraw from it
+            QTimer::singleShot(0, this, [this] { refresh({}); });
+            return;
+        }
+        const QSignalBlocker blocker(m_tree);
+        QList<Line> lines;
+        bool moved = false;
+        for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *it = m_tree->topLevelItem(i);
+            const int from = it->data(0, Qt::UserRole).toInt();
+            moved |= from != i;
+            lines << m_doc.lines[from];
+            it->setData(0, Qt::UserRole, i);
+        }
+        if (!moved)
+            return;
+        m_doc.lines = lines;
+        setDirty(true);
+    };
 
     // In a toolbar, so macOS draws them borderless: there a lone QToolButton gets a square bezel
     auto *bar = new QToolBar;
@@ -71,32 +117,64 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
         m_tree->addAction(a); // its keys work while the list has focus
         bar->addAction(a);
     };
-    button(QIcon::ThemeIcon::ListAdd, tr("Add"), [this] { edit(current(), true); });
+    button(QIcon::ThemeIcon::ListAdd, tr("Add"), [this] {
+        const QList<int> rows = selectedRows();
+        edit(rows.isEmpty() ? -1 : rows.last(), true);
+    });
     button(QIcon::ThemeIcon::ListRemove, tr("Remove"), [this] {
-        const int i = current();
-        if (i < 0)
+        const QList<int> rows = selectedRows();
+        if (rows.isEmpty())
             return;
-        m_doc.lines.removeAt(i);
-        refresh(qMin(i, int(m_doc.lines.size()) - 1));
+        for (auto it = rows.crbegin(); it != rows.crend(); ++it)
+            m_doc.lines.removeAt(*it);
+        const int next = qMin(rows.first(), int(m_doc.lines.size()) - 1);
+        refresh(next < 0 ? QList<int>() : QList<int>{next});
         setDirty(true);
     }, {Qt::Key_Delete, Qt::Key_Backspace});
-    button(QIcon::ThemeIcon::MailMessageNew, tr("Edit"), [this] { edit(current(), false); },
-           {Qt::Key_Return, Qt::Key_Enter});
+    button(QIcon::ThemeIcon::MailMessageNew, tr("Edit"), [this] {
+        const QList<int> rows = selectedRows();
+        if (rows.size() == 1)
+            edit(rows.first(), false);
+    }, {Qt::Key_Return, Qt::Key_Enter});
     button(QIcon::ThemeIcon::GoUp, tr("Move up"), [this] { move(-1); });
     button(QIcon::ThemeIcon::GoDown, tr("Move down"), [this] { move(1); });
-    QAction *tpl = bar->addAction(QIcon::fromTheme(QIcon::ThemeIcon::InsertText), tr("Templates"));
-    auto *menu = new QMenu(this);
-    for (const Template &t : templates())
-        menu->addAction(t.name, this, [this, lines = t.lines] { insertLines(lines); });
-    tpl->setMenu(menu);
-    static_cast<QToolButton *>(bar->widgetForAction(tpl))->setPopupMode(QToolButton::InstantPopup);
+
+    // Space switches the selected commands: on if any is off, otherwise off
+    auto *space = new QAction(this);
+    space->setShortcut(Qt::Key_Space);
+    space->setShortcutContext(Qt::WidgetShortcut);
+    connect(space, &QAction::triggered, this, [this] {
+        const QList<int> rows = selectedRows();
+        bool anyOff = false;
+        for (int r : rows)
+            anyOff |= m_doc.lines[r].kind == Kind::Command && !m_doc.lines[r].enabled;
+        setRowsEnabled(rows, anyOff);
+    });
+    m_tree->addAction(space);
+
+    // The ready-made patches as switches; the list below shows the lines behind them
+    auto *switches = new Card;
+    auto *grid = new QGridLayout(switches);
+    const QList<Template> all = templates();
+    for (int i = 0; i < all.size(); ++i) {
+        auto *box = new QCheckBox(all[i].name);
+        box->setToolTip(all[i].lines.mid(1).join(u'\n'));
+        connect(box, &QCheckBox::clicked, this, [this, box, t = all[i]] {
+            setTemplate(m_doc, t, box->checkState() == Qt::Checked);
+            refresh({});
+            setDirty(true);
+        });
+        m_switches << box;
+        grid->addWidget(box, i / 2, i % 2);
+    }
 
     auto *card = new Card;
     auto *cardLayout = new QVBoxLayout(card);
     cardLayout->addWidget(m_tree);
     cardLayout->addWidget(bar);
     auto *layout = new QVBoxLayout(this);
-    layout->addWidget(card);
+    layout->addWidget(switches);
+    layout->addWidget(card, 1);
 
     newFile();
 }
@@ -107,7 +185,7 @@ void PatchEditor::newFile()
         return;
     m_doc = parse(defaultFile());
     m_path.clear();
-    refresh(-1);
+    refresh({});
     setDirty(false);
 }
 
@@ -130,7 +208,7 @@ bool PatchEditor::open(const QString &path)
     }
     m_doc = parse(f.readAll());
     m_path = QFileInfo(path).absoluteFilePath();
-    refresh(-1);
+    refresh({});
     setDirty(false);
     return true;
 }
@@ -175,7 +253,7 @@ QStringList PatchEditor::problems() const
     return out;
 }
 
-void PatchEditor::refresh(int select)
+void PatchEditor::refresh(const QList<int> &select)
 {
     const QSignalBlocker blocker(m_tree);
     m_tree->clear();
@@ -184,6 +262,8 @@ void PatchEditor::refresh(int select)
     italic.setItalic(true);
     for (const Line &l : std::as_const(m_doc.lines)) {
         auto *it = new QTreeWidgetItem(m_tree);
+        it->setData(0, Qt::UserRole, m_tree->topLevelItemCount() - 1);
+        it->setFlags(it->flags() & ~Qt::ItemIsDropEnabled); // else a dropped row would become its child
         if (l.kind == Kind::Comment) {
             it->setText(1, QStringLiteral("#"));
             it->setText(2, l.text);
@@ -201,8 +281,25 @@ void PatchEditor::refresh(int select)
                 it->setToolTip(c, usage(l.command));
         }
     }
-    if (QTreeWidgetItem *it = m_tree->topLevelItem(select))
-        m_tree->setCurrentItem(it);
+    if (!select.isEmpty())
+        m_tree->setCurrentItem(m_tree->topLevelItem(select.first()));
+    for (int r : select) {
+        if (QTreeWidgetItem *it = m_tree->topLevelItem(r))
+            it->setSelected(true);
+    }
+    syncSwitches();
+}
+
+void PatchEditor::syncSwitches()
+{
+    const QList<Template> all = templates();
+    for (int i = 0; i < all.size(); ++i) {
+        const State s = templateState(m_doc, all[i]);
+        // Tristate only while partial, so a click never cycles into "partial"
+        m_switches[i]->setTristate(s == State::Partial);
+        m_switches[i]->setCheckState(s == State::On ? Qt::Checked
+                                     : s == State::Partial ? Qt::PartiallyChecked : Qt::Unchecked);
+    }
 }
 
 void PatchEditor::setDirty(bool dirty)
@@ -211,11 +308,14 @@ void PatchEditor::setDirty(bool dirty)
     emit changed();
 }
 
-int PatchEditor::current() const
+QList<int> PatchEditor::selectedRows() const
 {
     // The selection, not currentItem(): the view makes row 0 current on keyboard focus without selecting it
-    const QList<QTreeWidgetItem *> sel = m_tree->selectedItems();
-    return sel.isEmpty() ? -1 : m_tree->indexOfTopLevelItem(sel.first());
+    QList<int> rows;
+    for (QTreeWidgetItem *it : m_tree->selectedItems())
+        rows << m_tree->indexOfTopLevelItem(it);
+    std::sort(rows.begin(), rows.end());
+    return rows;
 }
 
 void PatchEditor::edit(int index, bool insert)
@@ -299,34 +399,44 @@ void PatchEditor::edit(int index, bool insert)
     if (insert) {
         const int at = index < 0 ? int(m_doc.lines.size()) : index + 1;
         m_doc.lines.insert(at, l);
-        refresh(at);
+        refresh({at});
     } else {
         old.raw.clear();
         if (formatLine(l) == formatLine(old))
             return; // unchanged: keep the original text, trailing "# note" included
         m_doc.lines[index] = l;
-        refresh(index);
+        refresh({index});
     }
-    setDirty(true);
-}
-
-void PatchEditor::insertLines(const QStringList &lines)
-{
-    int at = current() < 0 ? int(m_doc.lines.size()) : current() + 1;
-    for (const QString &s : lines)
-        m_doc.lines.insert(at++, parseLine(s));
-    refresh(at - 1);
     setDirty(true);
 }
 
 void PatchEditor::move(int delta)
 {
-    const int i = current();
-    const int j = i + delta;
-    if (i < 0 || j < 0 || j >= m_doc.lines.size())
+    QList<int> rows = selectedRows();
+    if (!moveLines(m_doc, rows, delta))
         return;
-    m_doc.lines.swapItemsAt(i, j);
-    refresh(j);
+    refresh(rows);
+    setDirty(true);
+}
+
+// Enables or disables the command lines among rows, in the document and in the list. No rebuild of the
+// list: this also runs inside the list's own click handling.
+void PatchEditor::setRowsEnabled(const QList<int> &rows, bool on)
+{
+    const QSignalBlocker blocker(m_tree);
+    bool any = false;
+    for (int r : rows) {
+        Line &l = m_doc.lines[r];
+        if (l.kind != Kind::Command || l.enabled == on)
+            continue;
+        l.enabled = on;
+        l.raw.clear();
+        m_tree->topLevelItem(r)->setCheckState(0, on ? Qt::Checked : Qt::Unchecked);
+        any = true;
+    }
+    if (!any)
+        return;
+    syncSwitches();
     setDirty(true);
 }
 
@@ -339,7 +449,7 @@ bool PatchEditor::writeTo(const QString &path)
         return false;
     }
     m_path = QFileInfo(path).absoluteFilePath();
-    refresh(current()); // push sources now resolve against the new folder
+    refresh(selectedRows()); // push sources now resolve against the new folder
     setDirty(false);
     return true;
 }

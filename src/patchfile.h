@@ -39,6 +39,14 @@ struct Template {
     QStringList lines;
 };
 QList<Template> templates();
+// A template as a switch. On: each of its commands has an enabled line; Off: none has; Partial: some have.
+enum class State { Off, Partial, On };
+State templateState(const Document &d, const Template &t);
+// On: enables the template's lines and adds the missing ones (after its last line, or at the end under
+// its "# name" comment). Off: disables its lines, never removes them.
+void setTemplate(Document &d, const Template &t, bool on);
+// Moves the rows (sorted line indexes) one place up (delta -1) or down (+1) and updates them. False at an edge.
+bool moveLines(Document &d, QList<int> &rows, int delta);
 QByteArray defaultFile();
 
 } // namespace patch

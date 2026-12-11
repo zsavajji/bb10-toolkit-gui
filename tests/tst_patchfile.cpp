@@ -21,6 +21,8 @@ private slots:
     void validate();
     void pushSource();
     void templatesParse();
+    void templateSwitch();
+    void moveLines();
 };
 
 void TstPatchFile::splitArgs_data()
@@ -194,6 +196,87 @@ void TstPatchFile::templatesParse()
     const Document d = parse(defaultFile());
     QCOMPARE(d.lines.size(), 8);
     QVERIFY(!d.lines.last().enabled);
+}
+
+static Template byName(const QString &name)
+{
+    for (const Template &t : templates())
+        if (t.name == name)
+            return t;
+    return {};
+}
+
+static QStringList touched(const Document &d)
+{
+    QStringList out;
+    for (const Line &l : d.lines)
+        out << l.args.value(0);
+    return out;
+}
+
+void TstPatchFile::templateSwitch()
+{
+    Document d = parse(defaultFile());
+    QCOMPARE(templateState(d, byName("Root helpers")), State::On);
+    QCOMPARE(templateState(d, byName("SSH daemon at boot")), State::On);
+    QCOMPARE(templateState(d, byName("BerryCore apps as root")), State::Off);
+    QCOMPARE(templateState(d, byName("SSH authorized key")), State::Off);
+
+    // Only the disabled line changes
+    const Template berry = byName("BerryCore apps as root");
+    setTemplate(d, berry, true);
+    QCOMPARE(templateState(d, berry), State::On);
+    QCOMPARE(d.lines.size(), 8);
+    QByteArray expected = defaultFile();
+    expected.replace("#touch /var/rootdata/use.berrycore", "touch /var/rootdata/use.berrycore");
+    QCOMPARE(serialize(d), expected);
+
+    // Missing lines are appended under a blank and the "# name" comment, once
+    d = parse(defaultFile());
+    const Template key = byName("SSH authorized key");
+    setTemplate(d, key, true);
+    QCOMPARE(d.lines.size(), 13);
+    QCOMPARE(templateState(d, key), State::On);
+    d.lines[12].enabled = false;
+    d.lines[12].raw.clear();
+    QCOMPARE(templateState(d, key), State::Partial);
+    setTemplate(d, key, false);
+    QCOMPARE(templateState(d, key), State::Off);
+    QCOMPARE(d.lines.size(), 13);
+    setTemplate(d, key, true);
+    QCOMPARE(templateState(d, key), State::On);
+    QCOMPARE(d.lines.size(), 13);
+
+    // One of three commands present: the others go right after it, no new comment
+    d = parse(QByteArray("touch x\n") + key.lines[1].toUtf8() + "\ntouch y\n");
+    setTemplate(d, key, true);
+    QCOMPARE(d.lines.size(), 5);
+    QCOMPARE(formatLine(d.lines[1]), key.lines[1]);
+    QCOMPARE(formatLine(d.lines[2]), key.lines[2]);
+    QCOMPARE(formatLine(d.lines[3]), key.lines[3]);
+    QCOMPARE(formatLine(d.lines[4]), QStringLiteral("touch y"));
+}
+
+void TstPatchFile::moveLines()
+{
+    Document d = parse("touch a\ntouch b\ntouch c\ntouch d\n");
+    QList<int> rows{1, 2};
+    QVERIFY(patch::moveLines(d, rows, -1));
+    QCOMPARE(touched(d), (QStringList{"b", "c", "a", "d"}));
+    QCOMPARE(rows, (QList<int>{0, 1}));
+    QVERIFY(!patch::moveLines(d, rows, -1));
+    QCOMPARE(touched(d), (QStringList{"b", "c", "a", "d"}));
+    QCOMPARE(rows, (QList<int>{0, 1}));
+
+    d = parse("touch a\ntouch b\ntouch c\ntouch d\n");
+    rows = {0, 2};
+    QVERIFY(patch::moveLines(d, rows, 1));
+    QCOMPARE(touched(d), (QStringList{"b", "a", "d", "c"}));
+    QCOMPARE(rows, (QList<int>{1, 3}));
+    rows = {3};
+    QVERIFY(!patch::moveLines(d, rows, 1));
+    rows = {};
+    QVERIFY(!patch::moveLines(d, rows, 1));
 }
 
 QTEST_APPLESS_MAIN(TstPatchFile)

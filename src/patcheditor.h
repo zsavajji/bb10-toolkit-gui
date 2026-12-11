@@ -1,10 +1,12 @@
-// The Patches tab: one row per patch.txt line; the Document is the only state, the tree is redrawn from it.
+// The Patches tab: switches for the ready-made patches above one row per patch.txt line. The Document is the
+// only state, the switches and the tree are redrawn from it.
 #pragma once
 
 #include "patchfile.h"
 
 #include <QWidget>
 
+class QCheckBox;
 class QTreeWidget;
 
 class PatchEditor : public QWidget {
@@ -26,11 +28,12 @@ signals:
     void changed(); // the file, its path or its dirty state changed
 
 private:
-    void refresh(int select);
+    void refresh(const QList<int> &select);
     void setDirty(bool dirty);
-    int current() const;
+    QList<int> selectedRows() const; // sorted line indexes
     void edit(int index, bool insert);
-    void insertLines(const QStringList &lines);
+    void syncSwitches();
+    void setRowsEnabled(const QList<int> &rows, bool on);
     void move(int delta);
     bool writeTo(const QString &path);
     QString baseDir() const;
@@ -39,4 +42,5 @@ private:
     QString m_path;
     bool m_dirty = false;
     QTreeWidget *m_tree;
+    QList<QCheckBox *> m_switches;
 };

@@ -5,6 +5,8 @@
 #include <QHash>
 #include <QRegularExpression>
 
+#include <algorithm>
+
 namespace patch {
 
 QStringList splitArgs(const QString &s)
@@ -237,6 +239,79 @@ QList<Template> templates()
     for (Template &x : t)
         x.lines.prepend(QStringLiteral("# ") + x.name);
     return t;
+}
+
+static bool sameCommand(const Line &a, const Line &b)
+{
+    return a.kind == Kind::Command && b.kind == Kind::Command && a.command == b.command && a.args == b.args;
+}
+
+// The template's commands, parsed (its first line is the "# name" comment)
+static QList<Line> templateCommands(const Template &t)
+{
+    QList<Line> out;
+    for (const QString &s : t.lines.mid(1))
+        out << parseLine(s);
+    return out;
+}
+
+State templateState(const Document &d, const Template &t)
+{
+    const QList<Line> cmds = templateCommands(t);
+    qsizetype on = 0;
+    for (const Line &c : cmds)
+        on += std::any_of(d.lines.cbegin(), d.lines.cend(),
+                          [&](const Line &l) { return l.enabled && sameCommand(l, c); });
+    return on == 0 ? State::Off : on == cmds.size() ? State::On : State::Partial;
+}
+
+void setTemplate(Document &d, const Template &t, bool on)
+{
+    QList<Line> missing;
+    qsizetype last = -1; // the template's last line in the document
+    for (const Line &c : templateCommands(t)) {
+        bool found = false;
+        for (qsizetype i = 0; i < d.lines.size(); ++i) {
+            Line &l = d.lines[i];
+            if (!sameCommand(l, c))
+                continue;
+            found = true;
+            last = qMax(last, i);
+            if (l.enabled != on) {
+                l.enabled = on;
+                l.raw.clear(); // rebuilt by formatLine
+            }
+        }
+        if (!found)
+            missing << c;
+    }
+    if (!on || missing.isEmpty())
+        return;
+    qsizetype at = last + 1;
+    if (last < 0) {
+        at = d.lines.size();
+        if (at > 0 && d.lines.last().kind != Kind::Blank)
+            d.lines.insert(at++, Line());
+        d.lines.insert(at++, parseLine(t.lines.first()));
+    }
+    for (const Line &c : missing)
+        d.lines.insert(at++, c);
+}
+
+bool moveLines(Document &d, QList<int> &rows, int delta)
+{
+    if (rows.isEmpty() || rows.first() + delta < 0 || rows.last() + delta >= d.lines.size())
+        return false;
+    // Start from the side the rows move to, so a row never swaps with another moving one
+    if (delta > 0)
+        std::reverse(rows.begin(), rows.end());
+    for (int &r : rows) {
+        d.lines.swapItemsAt(r, r + delta);
+        r += delta;
+    }
+    if (delta > 0)
+        std::reverse(rows.begin(), rows.end());
+    return true;
 }
 
 QByteArray defaultFile()

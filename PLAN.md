@@ -15,9 +15,11 @@ arguments and exit codes matter.
 License of the hub: GPL-3.0 (it links bbinstaller code). The bb-fuse tools stay separate AGPL-3.0
 programs; their source is the submodule commit in the release's tagged tree.
 
-## Tabs
+## Pages
 
-1. **Patches**: open/edit/save `patch.txt`.
+A sidebar switches between them (they were tabs at first; the code still says tab).
+
+1. **Patches**: open/edit/save `patch.txt`: switches for the ready-made patches above the list of lines.
 2. **Build**: `bb10mt batch -i <autoloader.exe> -s <patch.txt> -o <outdir> [-c]`, cwd = folder of patch.txt
    (so relative `push "patchdata/..."` sources resolve). Produces `<name>_os.exe`, `<name>_radio.exe`.
 3. **Flash**
@@ -64,7 +66,13 @@ ending (LF/CRLF) is kept.
 Validation: argument counts per the table, octal mode, numeric uid/gid, `push` source exists,
 no `"`/`#` in arguments, and `removeapp` must not match `sys.appworld` (breaks autoroot v4).
 
-Templates (autoroot v4 blog): root helpers `touch /var/rootdata/use.root`; sshd at boot
+Lines can be selected together (Shift/Cmd/Ctrl-click) to be switched (the checkbox of one of them, or
+Space), moved, removed or dragged to a new place.
+
+Ready-made patches (autoroot v4 blog), shown as switches. A patch is on when each of its commands has an
+enabled line (same command and arguments), off when none has, partial otherwise. Switching it on enables
+its lines and adds the missing ones (after its last line, or at the end under a `# name` comment);
+switching it off disables them, never removes them. They are: root helpers `touch /var/rootdata/use.root`; sshd at boot
 `touch /var/rootdata/use.sshd`; BerryCore as root `touch /var/rootdata/use.berrycore`; SSH authorized
 key (push/chmod 644/chown 0:0 of `patchdata/var/etc/ssh/authorized_keys2`); persistent SSH host keys
 (`ssh_host_rsa_key` chmod 600, `.pub` chmod 644, chown 0:0).
@@ -97,11 +105,13 @@ CMakeLists.txt
 src/main.cpp            app setup, OpenSSL backend, style
 src/hubwindow.{h,cpp}   tabs, log pane, Build/Flash/Console tabs, settings
 src/patchfile.{h,cpp}   patch.txt parse/format/validate (QtCore only)
-src/patcheditor.{h,cpp} Patches tab
+src/patcheditor.{h,cpp} Patches page
+src/card.h              painted rounded section
+src/macwindow.{h,mm}    macOS sidebar material and title row
 src/runner.{h,cpp}      QProcess wrapper for bb10mt and the autoloaders
 src/fusedaemon.{h,cpp}  bb-fuse daemon protocol client
 src/blendtab.{h,cpp}    Blend tab
-tests/tst_patchfile.cpp
+tests/tst_patchfile.cpp, tst_fusedaemon.cpp, tst_patcheditor.cpp (the last drives the real widget, offscreen)
 tests/data/bb-link-listdevices.jsonl   recorded bb-link daemon exchange (listDevices, no phone)
 third_party/bbinstaller (submodule)
 third_party/bb-fuse     (submodule)

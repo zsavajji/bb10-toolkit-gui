@@ -125,4 +125,11 @@ if(BUILD_TESTING)
     target_compile_definitions(tst_fusedaemon PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     target_link_libraries(tst_fusedaemon PRIVATE hubcore Qt6::Test)
     add_test(NAME tst_fusedaemon COMMAND tst_fusedaemon)
+
+    # The Patches page against the real widget; offscreen, so it opens no window
+    qt_add_executable(tst_patcheditor tests/tst_patcheditor.cpp src/patcheditor.cpp src/patcheditor.h)
+    target_compile_options(tst_patcheditor PRIVATE ${OWN_WARNINGS})
+    target_link_libraries(tst_patcheditor PRIVATE hubcore Qt6::Widgets Qt6::Test)
+    add_test(NAME tst_patcheditor COMMAND tst_patcheditor)
+    set_tests_properties(tst_patcheditor PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endif()

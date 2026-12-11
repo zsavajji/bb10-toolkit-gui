@@ -9,7 +9,9 @@ For Windows, macOS (Apple silicon and Intel) and Linux.
 
 The sidebar switches between:
 
-- **Patches**: open, edit and save `patch.txt`, with validation.
+- **Patches**: open, edit and save `patch.txt`, with validation. The ready-made patches (root helpers, SSH
+  daemon at boot, BerryCore apps as root, SSH authorized key, persistent SSH host keys) are switches above
+  the list. Select several lines to switch them (their checkbox, or Space), move, remove or drag them.
 - **Build**: `bb10mt batch` turns an autoloader and a `patch.txt` into `<name>_os.exe` and `<name>_radio.exe`.
 - **Flash**: Windows runs the patched autoloaders; macOS and Linux use `bb10mt flash`. **Device info** runs `bb10mt info`.
 - **Install apps**: bbinstaller, `.bar` sideloading over the USB network link.
@@ -67,7 +69,8 @@ Building). The macOS packages also carry `bb-link` and `bb-tunnel`, the Linux on
 `<name>_radio.exe`. The error the OS autoloader shows at the end is expected. Each autoloader opens
 its own console window and may ask for the device password.
 
-**macOS**: 13 or later. The app is ad-hoc signed, so the first launch needs right-click → **Open**.
+**macOS**: 13 or later. The app is ad-hoc signed, so macOS blocks the first launch: on macOS 15 and later
+allow it in System Settings → Privacy & Security → **Open Anyway**; on 13 and 14 right-click → **Open**.
 
 **Linux**: give your user access to the phone over USB with the udev rule, once:
 
