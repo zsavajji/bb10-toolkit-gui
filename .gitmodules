@@ -1,3 +1,6 @@
 [submodule "third_party/bbinstaller"]
 	path = third_party/bbinstaller
 	url = https://github.com/zsavajji/bbinstaller.git
+[submodule "third_party/bb-fuse"]
+	path = third_party/bb-fuse
+	url = https://github.com/JBraddockm/bb-fuse.git

@@ -61,27 +61,66 @@ jobs:
         with:
           arch: x64
 
+      # bb-fuse's tools (Blend tab) as GraalVM native executables: bb-link, plus bb-tunnel on macOS
+      # (it is macOS-only). Windows packages ship without the bb-fuse tools for now.
+      # GraalVM CE 25 has no macOS Intel build after 25.0.1: setup-graalvm falls back to it there.
+      - name: Set up GraalVM
+        if: runner.os != 'Windows'
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm-community'
+          cache: 'maven'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build bb-fuse tools
+        if: runner.os != 'Windows'
+        working-directory: third_party/bb-fuse
+        run: |
+          tools=bb-link
+          if [ "$RUNNER_OS" = macOS ]; then tools=bb-link,bb-tunnel; fi
+          # bb-tunnel can bake its certs/*.pem (a paired client identity: secrets) into the binary.
+          # A clean checkout has none there; refuse to build a shipped binary if one shows up.
+          if [ -n "$(find bb-tunnel/src/main/resources/certs -name '*.pem')" ]; then
+            echo "::error::.pem files in bb-fuse's bb-tunnel/src/main/resources/certs would be embedded in bb-tunnel"
+            exit 1
+          fi
+          # The parent pom lists a bb-blend-spa module that isn't in the repo (918a992), and Maven
+          # won't read a project with a missing module: leave it out while the folder is missing.
+          # Only the module list changes, not what goes into the binaries.
+          if [ ! -d bb-blend-spa ]; then sed -i.orig '/<module>bb-blend-spa<\/module>/d' pom.xml; fi
+          mvn -B -pl "$tools" -am -DskipTests package
+          if [ -f pom.xml.orig ]; then mv pom.xml.orig pom.xml; fi
+          for t in ${tools//,/ }; do
+            if [ ! -x "build/$t" ]; then echo "::error::bb-fuse build produced no build/$t"; exit 1; fi
+          done
+
       - name: Configure
         shell: bash
         run: |
           VERSION=$(sed -n 's/^project(bb10mt-gui VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "ARTIFACT=bb10mt-gui-$VERSION-${{ matrix.name }}" >> "$GITHUB_ENV"
+          # Executables CMake copies next to the GUI, as a ;-separated list
+          tools=
+          add_tool() {
+            local path=$PWD/$1
+            if [ "$RUNNER_OS" = Windows ]; then path=$(cygpath -m "$path"); else chmod +x "$path"; fi
+            tools=${tools:+$tools;}$path
+          }
           # The bb10mt CLI for this platform, dropped in by hand until CI builds it
           bin=third_party/bb10mt-bin/${{ matrix.name }}/bb10mt
           if [ "$RUNNER_OS" = Windows ]; then bin=$bin.exe; fi
-          bb10mt_arg=
           if [ -f "$bin" ]; then
-            if [ "$RUNNER_OS" = Windows ]; then
-              bb10mt_arg=-DBB10MT_BINARY=$(cygpath -m "$PWD/$bin")
-            else
-              chmod +x "$bin"
-              bb10mt_arg=-DBB10MT_BINARY=$PWD/$bin
-            fi
+            add_tool "$bin"
           else
             echo "::warning::$bin not found: the ${{ matrix.name }} package ships without bb10mt"
           fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }} ${bb10mt_arg:+"$bb10mt_arg"}
+          # bb-fuse's tools from the step above (none on Windows)
+          for t in bb-link bb-tunnel; do
+            if [ -f "third_party/bb-fuse/build/$t" ]; then add_tool "third_party/bb-fuse/build/$t"; fi
+          done
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }} ${tools:+"-DBUNDLE_TOOLS=$tools"}
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -101,7 +140,10 @@ jobs:
           wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy*.AppImage
           export QMAKE="$QT_ROOT_DIR/bin/qmake" OUTPUT="$ARTIFACT.AppImage"
-          ./linuxdeploy-x86_64.AppImage --appdir AppDir -e AppDir/usr/bin/bb10mt-gui \
+          # GraalVM native images link glibc and zlib dynamically: let linuxdeploy bundle bb-link's libraries too
+          extra=()
+          if [ -f AppDir/usr/bin/bb-link ]; then extra=(-e AppDir/usr/bin/bb-link); fi
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir -e AppDir/usr/bin/bb10mt-gui "${extra[@]}" \
             -d packaging/bb10mt-gui.desktop -i packaging/bb10mt-gui.png --plugin qt --output appimage
           mkdir dist && mv "$OUTPUT" dist/
           # The AppImage can't install its udev rule: release it alongside
@@ -112,7 +154,7 @@ jobs:
         run: |
           macdeployqt build/bb10mt-gui.app
           # Apple silicon refuses unsigned code: ad-hoc sign after macdeployqt rewrote the binaries
-          # (--deep also signs the bundled bb10mt in Contents/MacOS)
+          # (--deep also signs the bundled bb10mt, bb-link and bb-tunnel in Contents/MacOS)
           codesign --force --deep --sign - build/bb10mt-gui.app
           codesign --verify --deep --strict build/bb10mt-gui.app
           mkdir dist

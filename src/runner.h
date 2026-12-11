@@ -1,4 +1,4 @@
-// Runs bb10mt or an autoloader and turns its output into log lines, one process at a time.
+// Runs bb10mt or an autoloader and turns its output into log lines, one process at a time. QtCore only.
 #pragma once
 
 #include <QObject>
@@ -12,7 +12,9 @@ public:
     using QObject::QObject;
     ~Runner() override;
 
-    static QString bb10mt();
+    // Settings override (toolPath/<name>) → next to the GUI executable → PATH; "" if none.
+    // useSettings = false gives the auto-detected path only.
+    static QString tool(const QString &name, bool useSettings = true);
     bool start(const QString &program, const QStringList &args, const QString &workDir, bool ownConsole = false);
     bool isRunning() const;
     void kill();

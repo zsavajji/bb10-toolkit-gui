@@ -1,11 +1,14 @@
 #include "hubwindow.h"
 
+#include "blendtab.h"
 #include "mainwindow.h" // bbinstaller
 #include "patcheditor.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -85,6 +88,8 @@ HubWindow::HubWindow()
     tabs->addTab(buildTab(), tr("Build"));
     tabs->addTab(flashTab(), tr("Flash"));
     tabs->addTab(new MainWindow, tr("Install apps"));
+    m_blend = new BlendTab(m_runner, [this](const QString &text) { log(text); });
+    tabs->addTab(m_blend, tr("Blend"));
     tabs->addTab(consoleTab(), tr("Console"));
 
     m_log = new QPlainTextEdit;
@@ -139,7 +144,7 @@ HubWindow::HubWindow()
     action(file, tr("&Save"), QKeySequence::Save, [this] { m_editor->save(); });
     action(file, tr("Save &As…"), QKeySequence::SaveAs, [this] { m_editor->saveAs(); });
     file->addSeparator();
-    action(file, tr("Se&ttings…"), QKeySequence::Preferences, [this] { chooseBb10mt(); });
+    action(file, tr("Se&ttings…"), QKeySequence::Preferences, [this] { settingsDialog(); });
     file->addSeparator();
     action(file, tr("&Quit"), QKeySequence::Quit, [this] { close(); });
     QMenu *help = menuBar()->addMenu(tr("&Help"));
@@ -166,7 +171,10 @@ HubWindow::HubWindow()
         c.insertText(text);
     });
     connect(&m_runner, &Runner::started, this,
-            [this](const QString &commandLine) { log(QStringLiteral("> ") + commandLine); });
+            [this](const QString &commandLine) {
+                log(QStringLiteral("> ") + commandLine);
+                setBusy(true); // here, so it also covers what the Blend tab runs
+            });
     connect(&m_runner, &Runner::finished, this, [this](int code, bool crashed) {
         log(crashed ? tr("Stopped, crashed or failed to start.") : tr("Exited with code %1.").arg(code));
         setBusy(false);
@@ -359,17 +367,14 @@ void HubWindow::run(const QString &program, const QStringList &args, const QStri
     if (m_runner.isRunning())
         return; // the start buttons are disabled meanwhile
     m_after = std::move(after);
-    setBusy(true);
-    if (!m_runner.start(program, args, workDir, ownConsole)) {
+    if (!m_runner.start(program, args, workDir, ownConsole))
         m_after = nullptr;
-        setBusy(false);
-    }
 }
 
 void HubWindow::runBb10mt(const QStringList &args, const QString &workDir, std::function<void(int, bool)> after)
 {
     updateBb10mtLabel();
-    const QString exe = Runner::bb10mt();
+    const QString exe = Runner::tool(QStringLiteral("bb10mt"));
     if (exe.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("bb10mt"), tr("bb10mt not found: set it in File → Settings."));
         return;
@@ -465,25 +470,71 @@ bool HubWindow::confirmStop()
            == QMessageBox::Yes;
 }
 
-void HubWindow::chooseBb10mt()
+void HubWindow::settingsDialog()
 {
-    const QString path = QFileDialog::getOpenFileName(this, tr("Choose the bb10mt executable"), Runner::bb10mt());
-    if (path.isEmpty())
+    QDialog d(this);
+    d.setWindowTitle(tr("Settings"));
+    auto *layout = new QVBoxLayout(&d);
+    auto *form = new QFormLayout;
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    layout->addLayout(form);
+    QSettings settings;
+    QStringList tools{QStringLiteral("bb10mt"), QStringLiteral("bb-link"), QStringLiteral("bb-blend")};
+#ifdef Q_OS_MACOS
+    tools.insert(2, QStringLiteral("bb-tunnel"));
+#endif
+    QList<QLineEdit *> edits;
+    for (const QString &name : std::as_const(tools)) {
+        auto *edit = new QLineEdit(QDir::toNativeSeparators(settings.value(QStringLiteral("toolPath/") + name).toString()));
+        const QString found = Runner::tool(name, false);
+        edit->setPlaceholderText(found.isEmpty() ? tr("not found") : QDir::toNativeSeparators(found));
+        edit->setMinimumWidth(360);
+        QLayout *row = browseRow(edit, &d, [&d, edit, name] {
+            const QString path = QFileDialog::getOpenFileName(&d, tr("Choose the %1 executable").arg(name), edit->text());
+            if (!path.isEmpty())
+                edit->setText(QDir::toNativeSeparators(path));
+        });
+        auto *clear = new QPushButton(tr("Clear"));
+        connect(clear, &QPushButton::clicked, edit, &QLineEdit::clear);
+        row->addWidget(clear);
+        form->addRow(name + u':', row);
+        edits << edit;
+    }
+    layout->addWidget(new QLabel(tr("Empty: found next to this app, else on the PATH.")));
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (d.exec() != QDialog::Accepted)
         return;
-    QSettings().setValue(QStringLiteral("bb10mtPath"), path);
+    for (qsizetype i = 0; i < tools.size(); ++i) {
+        const QString key = QStringLiteral("toolPath/") + tools[i];
+        const QString path = edits[i]->text().trimmed();
+        if (path.isEmpty())
+            settings.remove(key);
+        else
+            settings.setValue(key, QDir::fromNativeSeparators(path));
+    }
     updateBb10mtLabel();
+    m_blend->refresh();
 }
 
 void HubWindow::updateBb10mtLabel()
 {
-    const QString exe = Runner::bb10mt();
+    const QString exe = Runner::tool(QStringLiteral("bb10mt"));
     m_bb10mtLabel->setText(exe.isEmpty() ? tr("bb10mt not found: set it in File → Settings")
                                          : tr("bb10mt: %1").arg(QDir::toNativeSeparators(exe)));
 }
 
 void HubWindow::closeEvent(QCloseEvent *e)
 {
-    if (!m_editor->maybeSave() || (m_runner.isRunning() && !confirmStop())) {
+    if (!m_editor->maybeSave() || (m_runner.isRunning() && !confirmStop())
+        || (m_blend->isBusy()
+            && QMessageBox::question(this, tr("Quit"),
+                                     tr("A scan or pairing is still running in the Blend tab. Quitting stops it "
+                                        "midway. Quit anyway?"),
+                                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+                   != QMessageBox::Yes)) {
         e->ignore();
         return;
     }

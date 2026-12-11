@@ -10,8 +10,10 @@ arguments and exit codes matter.
 | --- | --- |
 | `bb10mt` (FPC CLI, GPLv3, github.com/bb10root/bb10mt) | Bundled binary next to the GUI executable, run with `QProcess`. |
 | `bbinstaller` (Qt 6, GPL-3.0, github.com/zsavajji/bbinstaller) | Git submodule `third_party/bbinstaller`; compile `src/bb.cpp` + `src/mainwindow.cpp` into the hub and show its `MainWindow` (a plain `QWidget`) as a tab. Not `add_subdirectory` (it would drag in its exe, CPack and CTest). |
+| `bb-fuse` (Java 25 + GraalVM, AGPL-3.0, github.com/JBraddockm/bb-fuse) | Git submodule `third_party/bb-fuse`; CI builds `bb-link` (and `bb-tunnel` on macOS) as native executables, bundled next to the GUI and driven as separate processes. See [Blend tab](#blend-tab-bb-fuse). |
 
-License of the hub: GPL-3.0 (it links bbinstaller code).
+License of the hub: GPL-3.0 (it links bbinstaller code). The bb-fuse tools stay separate AGPL-3.0
+programs; their source is the submodule commit in the release's tagged tree.
 
 ## Tabs
 
@@ -25,11 +27,13 @@ License of the hub: GPL-3.0 (it links bbinstaller code).
    - macOS/Linux: `bb10mt flash -i <file>[,<file>]` with the OS and radio bundles from the build folder.
    - All: **Device info** = `bb10mt info`. Confirmation dialog before any flash.
 4. **Install apps**: bbinstaller's widget (.bar sideload over the USB network link).
-5. **Console**: `bb10mt <any args>`; **Help** = `bb10mt --help-complete`. Covers every other command.
+5. **Blend**: bb-fuse device setup, see [Blend tab](#blend-tab-bb-fuse).
+6. **Console**: `bb10mt <any args>`; **Help** = `bb10mt --help-complete`. Covers every other command.
 
 Shared bottom log pane (ANSI stripped, `\r` progress lines overwrite the last line), Cancel (with a
-"killing a flash can brick the phone" confirmation), Save log. One process at a time.
-`bb10mt` lookup: Settings override → next to the GUI executable → `PATH`.
+"killing a flash can brick the phone" confirmation), Save log. One bb10mt/autoloader/osascript process at a time; the Blend tab's bb-link daemon runs alongside.
+Tool lookup (`bb10mt`, `bb-link`, `bb-tunnel`, `bb-blend`): File → Settings override → next to the GUI
+executable → `PATH`.
 
 ## patch.txt rules (as bb10mt parses it)
 
@@ -78,10 +82,12 @@ UFS or LST file not found.
   (`%VCToolsRedistDir%\x64\Microsoft.VC14*.CRT\*.dll`, supported by Microsoft, no admin needed).
   `bb10mt.exe` is FPC-built and needs no VC runtime. OpenSSL 3 DLLs are shipped because the phone only
   speaks TLS 1.0, which Schannel refuses. The BlackBerry USB driver must be installed for the autoloaders
-  and for bbinstaller's RNDIS link.
-- **macOS**: universal is not needed; arm64 and x64 builds, each with the matching `bb10mt` in
-  `Contents/MacOS`, ad-hoc signed after `macdeployqt`. Min macOS 13.
-- **Linux**: AppImage (Fusion style). USB access for `bb10mt` needs `packaging/99-blackberry.rules`
+  and for bbinstaller's RNDIS link. No bb-fuse tools yet.
+- **macOS**: universal is not needed; arm64 and x64 builds, each with the matching `bb10mt`, `bb-link`
+  and `bb-tunnel` in `Contents/MacOS` and bb-fuse's `install-tunneld.sh` / `uninstall-tunneld.sh` in
+  `Contents/Resources`, ad-hoc signed (`codesign --deep`) after `macdeployqt`. Min macOS 13.
+- **Linux**: AppImage (Fusion style) with `bb-link` in `usr/bin` (linuxdeploy `-e` bundles its shared
+  libraries). USB access for `bb10mt` needs `packaging/99-blackberry.rules`
   (vendor `0fca`) in `/etc/udev/rules.d/`; the AppImage can't install it, the README says how.
 
 ## Layout
@@ -93,17 +99,92 @@ src/hubwindow.{h,cpp}   tabs, log pane, Build/Flash/Console tabs, settings
 src/patchfile.{h,cpp}   patch.txt parse/format/validate (QtCore only)
 src/patcheditor.{h,cpp} Patches tab
 src/runner.{h,cpp}      QProcess wrapper for bb10mt and the autoloaders
+src/fusedaemon.{h,cpp}  bb-fuse daemon protocol client
+src/blendtab.{h,cpp}    Blend tab
 tests/tst_patchfile.cpp
+tests/data/bb-link-listdevices.jsonl   recorded bb-link daemon exchange (listDevices, no phone)
 third_party/bbinstaller (submodule)
+third_party/bb-fuse     (submodule)
 packaging/              icons, .desktop, .rc, udev rule
 .github/workflows/build.yml
 ```
 
+## Blend tab (bb-fuse)
+
+Source: github.com/JBraddockm/bb-fuse (AGPL-3.0, Java 25, GraalVM native executables), submodule
+`third_party/bb-fuse` at `918a992` (2026-11-13, still upstream HEAD on 2026-12-11). **The Blend client
+itself (`bb-blend`) is not in the repo yet ("coming soon").** What exists is what Blend stands on:
+
+| Tool | Role for Blend | Platforms |
+| --- | --- | --- |
+| `bb-link -daemon` | discovery (`listDevices`), `connect`, **pairing** (`pairDevice`, `renewPairing`, `removePairing`): pairing writes the one identity the tunnel and Blend both use to `<devicesDirectory>/<PIN>/`. The device summary carries `blendPolicy` (an integer; which values mean Blend is off isn't documented). | macOS, Linux (native USB discovery); Windows unclear |
+| `bb-tunnel serve` | root broker daemon on `/tmp/bb-tunneld.sock` that brings up the bp2p Wi-Fi tunnel; Blend listens on `[device ULA]:2708` behind it. Installed once as a LaunchDaemon (`scripts/install-tunneld.sh`, removed with `uninstall-tunneld.sh`). | **macOS only** (utun) |
+| `bb-blend` | the Blend client | not released |
+
+Daemon protocol (bb-core, shared by every bb-fuse tool, so bb-blend will very likely speak it too):
+line-delimited JSON on stdin/stdout. The tool first writes
+`{"type":"hello","protocol":1,"tool":…,"version":…,"methods":[…]}`. A request is one line
+`{"id":…,"method":…,"params":{…}}`. Answers carry the same id: `log` (`level`, `message`), `progress`,
+custom events (unknown types are ignored), at most one `result` (`command`, `data`, `raw`), and exactly one
+`done` (`ok`, plus `error` when false). `connect` returns `{"session":…}`; session-scoped requests pass
+`params.session`; `disconnect` ends a session, `shutdown` the daemon. On end of input the daemon
+finishes the requests it already accepted, then exits.
+bb-link `connect` params: `host`, `pin`, `devicesDirectory` (required); `smbHost`, `tunnelCertificate`,
+`tunnelKey`, `folder` (optional).
+`tests/data/bb-link-listdevices.jsonl` is a real exchange (bb-link 0.1.0 from `918a992`, run from its
+jar): the `hello` line with the full method list, then `listDevices` with no phone attached
+(`result` `{"devices":[]}`, then `done`; the scan takes about 10 s).
+
+State:
+1. **Done**: tool lookup by name (Settings → next to the GUI → PATH) for `bb10mt`, `bb-link`,
+   `bb-tunnel`, `bb-blend`. `FuseDaemon`: a long-lived QProcess speaking the protocol above
+   (`call(method, params, done)`, `log`/`progress`/`event` signals per id), its line handling
+   unit-tested without a process.
+2. **Done: Blend tab, setup part (today's tools)**: device scan (`listDevices`), Pair (phone on USB) /
+   Renew / Forget (bb-link), Device info, and on macOS the tunnel service status with Install / Remove
+   (bb-fuse's LaunchDaemon scripts from `Contents/Resources`, run through the admin prompt
+   `osascript … with administrator privileges`, only on click), plus a `bb-blend` status line.
+   `devicesDirectory` = app data `devices/` with 0700 permissions; it holds keys, so its contents
+   never reach the log. A failed login is never retried: too many wrong passwords wipe the phone.
+   No `blendPolicy` warning yet (see Open items).
+3. **Blend features: blocked on bb-blend.** Once it ships, read its `hello.methods` and design the UI
+   from them; until then the status line says `bb-blend` is missing.
+
+Packaging (CI, `.github/workflows/build.yml`): macOS and Linux only. `graalvm/setup-graalvm` (GraalVM
+CE 25, Maven cache), then in `third_party/bb-fuse` `mvn -B -pl bb-link,bb-tunnel -am -DskipTests
+package` on macOS, `-pl bb-link` on Linux. The executables land in `third_party/bb-fuse/build/`; the
+step fails if one is missing, and Configure passes them with `bb10mt` in `-DBUNDLE_TOOLS`. The
+AppImage gets `-e usr/bin/bb-link` so linuxdeploy bundles its libraries (native images link glibc and
+zlib dynamically); on macOS `codesign --deep` re-signs them inside the app.
+- The parent pom at `918a992` lists a `bb-blend-spa` module that isn't in the repo, and Maven refuses
+  the whole project. While that folder is missing, CI deletes the `<module>` line for the build and
+  then restores the pom; the README tells local builders the same.
+- The build fails if any `.pem` is in `bb-tunnel/src/main/resources/certs/`, so no pairing identity
+  can end up in a shipped bb-tunnel. (At `918a992` the pom no longer passes
+  `-H:IncludeResources=certs/.*\.pem`; bb-tunnel's README still describes it.)
+- GraalVM CE 25 has no macOS Intel build after 25.0.1: on `mac-x64` setup-graalvm falls back to
+  25.0.1 and warns.
+- Windows: no bb-fuse tools in the zip yet (see Open items).
+- AGPL: the README's license section says the bb-fuse binaries are built from the submodule commit
+  in the release's tagged tree.
+
 ## Open items
 
 - Where CI gets the `bb10mt` binaries (build from source with lazbuild, or bb10mt releases).
-  For now CMake option `BB10MT_BINARY` and CI's drop-in folder `third_party/bb10mt-bin/<platform>/`.
+  For now CMake option `BUNDLE_TOOLS` and CI's drop-in folder `third_party/bb10mt-bin/<platform>/`.
 - Which files `bb10mt flash` expects on macOS/Linux (OS `.unsigned` + radio `.signed` bundles, or the
   `_os.exe`): verify on a device.
 - Whether the cap-based autoloaders need an x86 VC runtime on a clean Windows: verify on a clean VM.
 - Download location of the BlackBerry USB driver for the README.
+- Blend over USB: whether it also needs the tunnel (bb-tunnel keys a tunnel by "USB host−1 or Wi-Fi
+  address").
+- Whether bb-link works on Windows; if it does, build it on the Windows runner too (GraalVM CE 25
+  has a windows-x64 build).
+- Blend's own pairing and login: Blend has its own `/pairing/pair` exchange and a password/`authi`
+  login per bb-tunnel's PROTOCOL.md; details are in bb-fuse's `analysis/` docs, which aren't in the
+  public repo.
+- `blendPolicy`: what its values mean isn't documented, so the tab doesn't warn on it yet.
+- bb-fuse upstream: the missing `bb-blend-spa` module breaks every Maven build at `918a992`; drop the
+  CI workaround (and the README note) once upstream fixes it.
+- `mac-x64` builds the bb-fuse tools with GraalVM CE 25.0.1, the last Intel build: decide whether to
+  keep that or ship the Intel package without them.

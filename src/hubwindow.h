@@ -5,6 +5,7 @@
 #include <QMainWindow>
 #include <functional>
 
+class BlendTab;
 class PatchEditor;
 class QAbstractButton;
 class QCheckBox;
@@ -37,7 +38,7 @@ private:
     void log(const QString &text);
     void setBusy(bool busy);
     bool confirmStop();
-    void chooseBb10mt();
+    void settingsDialog();
     void updateBb10mtLabel();
 
     Runner m_runner;
@@ -45,6 +46,7 @@ private:
     QList<QAbstractButton *> m_startButtons; // disabled while a process runs
 
     PatchEditor *m_editor;
+    BlendTab *m_blend;
     QSplitter *m_splitter;
     QPlainTextEdit *m_log;
     QPushButton *m_cancel;

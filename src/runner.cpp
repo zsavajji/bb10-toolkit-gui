@@ -20,20 +20,21 @@ Runner::~Runner()
     }
 }
 
-QString Runner::bb10mt()
+QString Runner::tool(const QString &name, bool useSettings)
 {
-    const QString set = QSettings().value(QStringLiteral("bb10mtPath")).toString();
-    if (!set.isEmpty() && QFileInfo::exists(set))
-        return set;
+    if (useSettings) {
+        const QString set = QSettings().value(QStringLiteral("toolPath/") + name).toString();
+        if (!set.isEmpty() && QFileInfo::exists(set))
+            return set;
+    }
 #ifdef Q_OS_WIN
-    const QString name = QStringLiteral("bb10mt.exe");
+    const QString bundled = QCoreApplication::applicationDirPath() + u'/' + name + QStringLiteral(".exe");
 #else
-    const QString name = QStringLiteral("bb10mt");
-#endif
     const QString bundled = QCoreApplication::applicationDirPath() + u'/' + name;
+#endif
     if (QFileInfo::exists(bundled))
         return bundled;
-    return QStandardPaths::findExecutable(QStringLiteral("bb10mt"));
+    return QStandardPaths::findExecutable(name);
 }
 
 bool Runner::start(const QString &program, const QStringList &args, const QString &workDir, bool ownConsole)

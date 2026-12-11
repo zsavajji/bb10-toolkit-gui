@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 option(BB10MTGUI_FUSION "Always use Qt's Fusion style (for the self-contained AppImage)" OFF)
-set(BB10MT_BINARY "" CACHE FILEPATH "bb10mt executable to bundle next to the GUI")
+set(BUNDLE_TOOLS "" CACHE STRING "Executables to bundle next to the GUI (;-separated), e.g. bb10mt, bb-link, bb-tunnel")
 
 find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network)
 
@@ -27,23 +27,31 @@ if(NOT ZLIB_FOUND)
     target_compile_definitions(bbcore PRIVATE BB_QT_ZLIB)
 endif()
 
-add_library(patchfile STATIC src/patchfile.cpp src/patchfile.h)
-target_include_directories(patchfile PUBLIC src)
-target_link_libraries(patchfile PUBLIC Qt6::Core)
+# QtCore only, so the tests can link it without Widgets
+add_library(hubcore STATIC
+    src/fusedaemon.cpp
+    src/fusedaemon.h
+    src/patchfile.cpp
+    src/patchfile.h
+    src/runner.cpp
+    src/runner.h
+)
+target_include_directories(hubcore PUBLIC src)
+target_link_libraries(hubcore PUBLIC Qt6::Core)
 
 qt_add_executable(bb10mt-gui WIN32 MACOSX_BUNDLE
     src/main.cpp
+    src/blendtab.cpp
+    src/blendtab.h
     src/hubwindow.cpp
     src/hubwindow.h
     src/patcheditor.cpp
     src/patcheditor.h
-    src/runner.cpp
-    src/runner.h
     ${BBINSTALLER_SRC}/mainwindow.cpp
     ${BBINSTALLER_SRC}/mainwindow.h
 )
 target_compile_definitions(bb10mt-gui PRIVATE BB10MTGUI_VERSION="${PROJECT_VERSION}")
-target_link_libraries(bb10mt-gui PRIVATE bbcore patchfile Qt6::Widgets)
+target_link_libraries(bb10mt-gui PRIVATE bbcore hubcore Qt6::Widgets)
 if(BB10MTGUI_FUSION)
     target_compile_definitions(bb10mt-gui PRIVATE BB10MTGUI_FUSION)
 endif()
@@ -61,8 +69,8 @@ if(MSVC)
 else()
     set(OWN_WARNINGS -Wall -Wextra)
 endif()
-target_compile_options(patchfile PRIVATE ${OWN_WARNINGS})
-set_source_files_properties(src/main.cpp src/hubwindow.cpp src/patcheditor.cpp src/runner.cpp
+target_compile_options(hubcore PRIVATE ${OWN_WARNINGS})
+set_source_files_properties(src/main.cpp src/blendtab.cpp src/hubwindow.cpp src/patcheditor.cpp
     PROPERTIES COMPILE_OPTIONS "${OWN_WARNINGS}")
 
 if(APPLE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/packaging/bb10mt-gui.icns)
@@ -72,12 +80,19 @@ elseif(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/packaging/bb10mt-gui.rc)
     target_sources(bb10mt-gui PRIVATE packaging/bb10mt-gui.rc)
 endif()
 
-if(BB10MT_BINARY)
+# bb-fuse's LaunchDaemon scripts for the Blend tab's tunnel service (macOS only)
+set(TUNNEL_SCRIPTS third_party/bb-fuse/scripts/install-tunneld.sh third_party/bb-fuse/scripts/uninstall-tunneld.sh)
+if(APPLE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/bb-fuse/scripts/install-tunneld.sh)
+    set_source_files_properties(${TUNNEL_SCRIPTS} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(bb10mt-gui PRIVATE ${TUNNEL_SCRIPTS})
+endif()
+
+if(BUNDLE_TOOLS)
     add_custom_command(TARGET bb10mt-gui POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy ${BB10MT_BINARY}
-                $<TARGET_FILE_DIR:bb10mt-gui>/bb10mt${CMAKE_EXECUTABLE_SUFFIX})
+        COMMAND ${CMAKE_COMMAND} -E copy ${BUNDLE_TOOLS} $<TARGET_FILE_DIR:bb10mt-gui>/
+        VERBATIM)
     if(NOT APPLE)
-        install(PROGRAMS ${BB10MT_BINARY} DESTINATION bin RENAME bb10mt${CMAKE_EXECUTABLE_SUFFIX})
+        install(PROGRAMS ${BUNDLE_TOOLS} DESTINATION bin)
     endif()
 endif()
 
@@ -96,6 +111,12 @@ if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     qt_add_executable(tst_patchfile tests/tst_patchfile.cpp)
     target_compile_options(tst_patchfile PRIVATE ${OWN_WARNINGS})
-    target_link_libraries(tst_patchfile PRIVATE patchfile Qt6::Test)
+    target_link_libraries(tst_patchfile PRIVATE hubcore Qt6::Test)
     add_test(NAME tst_patchfile COMMAND tst_patchfile)
+
+    qt_add_executable(tst_fusedaemon tests/tst_fusedaemon.cpp)
+    target_compile_options(tst_fusedaemon PRIVATE ${OWN_WARNINGS})
+    target_compile_definitions(tst_fusedaemon PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    target_link_libraries(tst_fusedaemon PRIVATE hubcore Qt6::Test)
+    add_test(NAME tst_fusedaemon COMMAND tst_fusedaemon)
 endif()
