@@ -1,5 +1,6 @@
 #include "blendtab.h"
 
+#include "card.h"
 #include "fusedaemon.h"
 #include "runner.h"
 
@@ -10,7 +11,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonArray>
@@ -106,34 +106,49 @@ BlendTab::BlendTab(Runner &runner, std::function<void(const QString &)> log, QWi
     tools->addStretch();
     layout->addLayout(tools);
 
-    auto *devices = new QGroupBox(tr("Devices"));
-    auto *devLayout = new QVBoxLayout(devices);
+    // Section titles above rounded cards, in the System Settings manner
+    auto section = [layout](const QString &title, QLayout *content, int stretch = 0) {
+        auto *label = new QLabel(title);
+        QFont bold = label->font();
+        bold.setBold(true);
+        label->setFont(bold);
+        auto *card = new Card;
+        card->setLayout(content);
+        layout->addWidget(label);
+        layout->addWidget(card, stretch);
+    };
+
+    auto *devLayout = new QVBoxLayout;
     m_tree = new QTreeWidget;
     m_tree->setRootIsDecorated(false);
     m_tree->setUniformRowHeights(true);
+    m_tree->setAlternatingRowColors(true);
+    m_tree->setAttribute(Qt::WA_MacShowFocusRect, false);
+    m_tree->setFrameShape(QFrame::NoFrame);
+    m_tree->viewport()->setAutoFillBackground(false); // on the card
     m_tree->setHeaderLabels({tr("PIN"), tr("Name"), tr("Model"), tr("OS"), tr("Connection"), tr("Address"), tr("Paired")});
     m_tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     connect(m_tree, &QTreeWidget::currentItemChanged, this, &BlendTab::updateButtons);
     devLayout->addWidget(m_tree);
+    section(tr("Devices"), devLayout, 1);
     auto *devButtons = new QHBoxLayout;
+    devButtons->addStretch();
     auto button = [this, devButtons](const QString &text, const std::function<void()> &onClick) {
         auto *b = new QPushButton(text);
         connect(b, &QPushButton::clicked, this, onClick);
         devButtons->addWidget(b);
         return b;
     };
-    m_scan = button(tr("Scan"), [this] { scan(); });
     m_pair = button(tr("Pair…"), [this] { onDevice(Action::Pair); });
     m_renew = button(tr("Renew pairing…"), [this] { onDevice(Action::Renew); });
     m_forget = button(tr("Forget pairing"), [this] { forget(); });
     m_info = button(tr("Device info…"), [this] { onDevice(Action::Info); });
-    devButtons->addStretch();
-    devLayout->addLayout(devButtons);
-    layout->addWidget(devices, 1);
+    m_scan = button(tr("Scan"), [this] { scan(); });
+    m_scan->setDefault(true);
+    layout->addLayout(devButtons);
 
 #ifdef Q_OS_MACOS
-    auto *tunnel = new QGroupBox(tr("Tunnel service (bb-tunnel, for Wi-Fi)"));
-    auto *tunnelLayout = new QHBoxLayout(tunnel);
+    auto *tunnelLayout = new QHBoxLayout;
     m_tunnelStatus = new QLabel;
     m_install = new QPushButton(tr("Install…"));
     connect(m_install, &QPushButton::clicked, this, [this] { runTunnelScript(true); });
@@ -144,18 +159,17 @@ BlendTab::BlendTab(Runner &runner, std::function<void(const QString &)> log, QWi
     tunnelLayout->addStretch();
     tunnelLayout->addWidget(m_install);
     tunnelLayout->addWidget(m_remove);
-    layout->addWidget(tunnel);
+    section(tr("Tunnel service (bb-tunnel, for Wi-Fi)"), tunnelLayout);
     // The scripts run through the shared Runner: their buttons follow its busy state
     connect(&m_runner, &Runner::started, this, &BlendTab::updateTunnel);
     connect(&m_runner, &Runner::finished, this, &BlendTab::updateTunnel);
 #endif
 
-    auto *blend = new QGroupBox(tr("Blend"));
-    auto *blendLayout = new QVBoxLayout(blend);
+    auto *blendLayout = new QVBoxLayout;
     m_blend = new QLabel;
     m_blend->setWordWrap(true);
     blendLayout->addWidget(m_blend);
-    layout->addWidget(blend);
+    section(tr("Blend"), blendLayout);
 
     refresh();
 }

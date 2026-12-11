@@ -8,7 +8,7 @@ set(CMAKE_AUTOMOC ON)
 option(BB10MTGUI_FUSION "Always use Qt's Fusion style (for the self-contained AppImage)" OFF)
 set(BUNDLE_TOOLS "" CACHE STRING "Executables to bundle next to the GUI (;-separated), e.g. bb10mt, bb-link, bb-tunnel")
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network)
+find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Network)
 
 # bbinstaller's .bar manifests are deflated: use the system zlib, else the copy Qt itself is built with
 find_package(ZLIB QUIET)
@@ -52,6 +52,12 @@ qt_add_executable(bb10mt-gui WIN32 MACOSX_BUNDLE
 )
 target_compile_definitions(bb10mt-gui PRIVATE BB10MTGUI_VERSION="${PROJECT_VERSION}")
 target_link_libraries(bb10mt-gui PRIVATE bbcore hubcore Qt6::Widgets)
+if(APPLE)
+    # The translucent sidebar
+    enable_language(OBJCXX)
+    target_sources(bb10mt-gui PRIVATE src/macwindow.mm src/macwindow.h)
+    target_link_libraries(bb10mt-gui PRIVATE "-framework AppKit")
+endif()
 if(BB10MTGUI_FUSION)
     target_compile_definitions(bb10mt-gui PRIVATE BB10MTGUI_FUSION)
 endif()
@@ -70,7 +76,7 @@ else()
     set(OWN_WARNINGS -Wall -Wextra)
 endif()
 target_compile_options(hubcore PRIVATE ${OWN_WARNINGS})
-set_source_files_properties(src/main.cpp src/blendtab.cpp src/hubwindow.cpp src/patcheditor.cpp
+set_source_files_properties(src/main.cpp src/blendtab.cpp src/hubwindow.cpp src/patcheditor.cpp src/macwindow.mm
     PROPERTIES COMPILE_OPTIONS "${OWN_WARNINGS}")
 
 if(APPLE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/packaging/bb10mt-gui.icns)

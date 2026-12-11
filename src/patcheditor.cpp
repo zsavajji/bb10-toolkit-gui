@@ -1,5 +1,8 @@
 #include "patcheditor.h"
 
+#include "card.h"
+
+#include <QAction>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -14,8 +17,9 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
-#include <QPushButton>
 #include <QSaveFile>
+#include <QToolBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -33,43 +37,13 @@ static QString argsText(Line l)
 
 PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
 {
-    auto *buttons = new QHBoxLayout;
-    auto button = [&](const QString &text, auto slot) {
-        auto *b = new QPushButton(text);
-        connect(b, &QPushButton::clicked, this, slot);
-        buttons->addWidget(b);
-        return b;
-    };
-    button(tr("New"), [this] { newFile(); });
-    button(tr("Open…"), [this] { openDialog(); });
-    button(tr("Save"), [this] { save(); });
-    button(tr("Save As…"), [this] { saveAs(); });
-    button(tr("Add"), [this] { edit(current(), true); });
-    auto *tpl = new QPushButton(tr("Templates"));
-    auto *menu = new QMenu(tpl);
-    for (const Template &t : templates())
-        menu->addAction(t.name, this, [this, lines = t.lines] { insertLines(lines); });
-    tpl->setMenu(menu);
-    buttons->addWidget(tpl);
-    button(tr("Edit"), [this] { edit(current(), false); });
-    button(tr("Remove"), [this] {
-        const int i = current();
-        if (i < 0)
-            return;
-        m_doc.lines.removeAt(i);
-        refresh(qMin(i, int(m_doc.lines.size()) - 1));
-        setDirty(true);
-    });
-    button(tr("Up"), [this] { move(-1); });
-    button(tr("Down"), [this] { move(1); });
-    buttons->addStretch();
-
-    m_pathLabel = new QLabel;
-    m_pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
     m_tree = new QTreeWidget;
     m_tree->setRootIsDecorated(false);
     m_tree->setUniformRowHeights(true);
+    m_tree->setAlternatingRowColors(true);
+    m_tree->setAttribute(Qt::WA_MacShowFocusRect, false);
+    m_tree->setFrameShape(QFrame::NoFrame);
+    m_tree->viewport()->setAutoFillBackground(false); // on the card
     m_tree->setHeaderLabels({tr("On"), tr("Command"), tr("Arguments"), tr("Problem")});
     m_tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_tree->setColumnWidth(1, 110);
@@ -86,10 +60,43 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
         setDirty(true);
     });
 
+    // In a toolbar, so macOS draws them borderless: there a lone QToolButton gets a square bezel
+    auto *bar = new QToolBar;
+    bar->setIconSize(QSize(16, 16));
+    auto button = [&](QIcon::ThemeIcon icon, const QString &text, auto slot, const QList<QKeySequence> &keys = {}) {
+        auto *a = new QAction(QIcon::fromTheme(icon), text, this);
+        a->setShortcuts(keys);
+        a->setShortcutContext(Qt::WidgetShortcut);
+        connect(a, &QAction::triggered, this, slot);
+        m_tree->addAction(a); // its keys work while the list has focus
+        bar->addAction(a);
+    };
+    button(QIcon::ThemeIcon::ListAdd, tr("Add"), [this] { edit(current(), true); });
+    button(QIcon::ThemeIcon::ListRemove, tr("Remove"), [this] {
+        const int i = current();
+        if (i < 0)
+            return;
+        m_doc.lines.removeAt(i);
+        refresh(qMin(i, int(m_doc.lines.size()) - 1));
+        setDirty(true);
+    }, {Qt::Key_Delete, Qt::Key_Backspace});
+    button(QIcon::ThemeIcon::MailMessageNew, tr("Edit"), [this] { edit(current(), false); },
+           {Qt::Key_Return, Qt::Key_Enter});
+    button(QIcon::ThemeIcon::GoUp, tr("Move up"), [this] { move(-1); });
+    button(QIcon::ThemeIcon::GoDown, tr("Move down"), [this] { move(1); });
+    QAction *tpl = bar->addAction(QIcon::fromTheme(QIcon::ThemeIcon::InsertText), tr("Templates"));
+    auto *menu = new QMenu(this);
+    for (const Template &t : templates())
+        menu->addAction(t.name, this, [this, lines = t.lines] { insertLines(lines); });
+    tpl->setMenu(menu);
+    static_cast<QToolButton *>(bar->widgetForAction(tpl))->setPopupMode(QToolButton::InstantPopup);
+
+    auto *card = new Card;
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->addWidget(m_tree);
+    cardLayout->addWidget(bar);
     auto *layout = new QVBoxLayout(this);
-    layout->addLayout(buttons);
-    layout->addWidget(m_pathLabel);
-    layout->addWidget(m_tree);
+    layout->addWidget(card);
 
     newFile();
 }
@@ -201,8 +208,6 @@ void PatchEditor::refresh(int select)
 void PatchEditor::setDirty(bool dirty)
 {
     m_dirty = dirty;
-    m_pathLabel->setText((m_path.isEmpty() ? tr("Untitled") : QDir::toNativeSeparators(m_path))
-                         + (dirty ? QStringLiteral(" *") : QString()));
     emit changed();
 }
 

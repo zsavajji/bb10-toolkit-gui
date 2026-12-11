@@ -5,7 +5,9 @@ CLI with [bbinstaller](https://github.com/zsavajji/bbinstaller) built in. Edit a
 patched autoloaders from it, flash them, install `.bar` apps, or run any other `bb10mt` command.
 For Windows, macOS (Apple silicon and Intel) and Linux.
 
-## Tabs
+## Pages
+
+The sidebar switches between:
 
 - **Patches**: open, edit and save `patch.txt`, with validation.
 - **Build**: `bb10mt batch` turns an autoloader and a `patch.txt` into `<name>_os.exe` and `<name>_radio.exe`.
@@ -15,7 +17,7 @@ For Windows, macOS (Apple silicon and Intel) and Linux.
   tools: find, pair and inspect phones, and on macOS install the tunnel service. See [Blend](#blend).
 - **Console**: `bb10mt` with any arguments; **Help** shows every command.
 
-All tabs share one log pane with **Cancel** and **Save log**. One bb10mt, autoloader or tunnel-service process runs at a time; the Blend tab's bb-link daemon runs alongside.
+All pages share one log pane, with **Cancel** while a process runs and **Save log**. It opens by itself when something runs; View → Show Log and the button at the bottom right toggle it. One bb10mt, autoloader or tunnel-service process runs at a time; the Blend page's bb-link daemon runs alongside.
 
 ## Blend
 
@@ -77,7 +79,7 @@ App installs also need the `rndis_host` and `cdc_ncm` kernel modules (most distr
 
 ## Building
 
-Needs CMake 3.21+, a C++17 compiler and Qt 6.2+ (Widgets, Network; Test for the tests).
+Needs CMake 3.21+, a C++17 compiler and Qt 6.10+ (Widgets, Network; Test for the tests).
 
 ```sh
 git submodule update --init --recursive

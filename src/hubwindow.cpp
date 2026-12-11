@@ -1,8 +1,12 @@
 #include "hubwindow.h"
 
 #include "blendtab.h"
+#include "card.h"
 #include "mainwindow.h" // bbinstaller
 #include "patcheditor.h"
+#ifdef Q_OS_MACOS
+#include "macwindow.h"
+#endif
 
 #include <QApplication>
 #include <QCheckBox>
@@ -20,16 +24,24 @@
 #include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSettings>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStatusBar>
-#include <QTabWidget>
+#include <QStyle>
+#include <QStyleHints>
+#include <QStyledItemDelegate>
 #include <QTextBlock>
+#include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <utility>
 
 static QString batchResult(int code)
@@ -67,6 +79,51 @@ static QLayout *browseRow(QLineEdit *edit, QObject *context, const std::function
     return row;
 }
 
+namespace {
+// The sidebar's rows: icon and label, the selection a rounded inset pill as in macOS source lists
+class SidebarDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        return {QStyledItemDelegate::sizeHint(option, index).width(), 28};
+    }
+
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const bool selected = opt.state & QStyle::State_Selected;
+        const auto group = opt.state & QStyle::State_Active ? QPalette::Active : QPalette::Inactive;
+        const QRect pill = opt.rect.adjusted(10, 1, -10, -1);
+        if (selected) {
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(opt.palette.brush(group, QPalette::Highlight));
+            p->drawRoundedRect(pill, 6, 6);
+            p->restore();
+        }
+        const QRect content = pill.adjusted(8, 0, -8, 0);
+        const QSize icon = opt.decorationSize;
+        opt.icon.paint(p, QRect(QPoint(content.left(), content.center().y() - icon.height() / 2), icon),
+                       Qt::AlignCenter, selected ? QIcon::Selected : QIcon::Normal);
+        p->setPen(opt.palette.color(group, selected ? QPalette::HighlightedText : QPalette::Text));
+        p->drawText(content.adjusted(icon.width() + 8, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, opt.text);
+    }
+};
+}
+
+// A footnote below a card
+static QLabel *note(const QString &text)
+{
+    auto *label = new QLabel(text);
+    label->setWordWrap(true);
+    label->setForegroundRole(QPalette::PlaceholderText);
+    return label;
+}
+
 static bool confirmFlash(QWidget *parent, const QString &what, const QString &tool)
 {
     return QMessageBox::warning(parent, HubWindow::tr("Flash"),
@@ -79,33 +136,92 @@ static bool confirmFlash(QWidget *parent, const QString &what, const QString &to
 
 HubWindow::HubWindow()
 {
-    setWindowTitle(QApplication::applicationName());
     QSettings settings;
+#ifdef Q_OS_MACOS
+    // The content reaches under the title bar, the traffic lights sit over the translucent sidebar.
+    // Not for offscreen renders, which have no NSWindow.
+    const bool cocoa = QGuiApplication::platformName() == QLatin1String("cocoa");
+    if (cocoa) {
+        setWindowFlag(Qt::ExpandedClientAreaHint);
+        setWindowFlag(Qt::NoTitleBarBackgroundHint);
+        setAttribute(Qt::WA_ContentsMarginsRespectsSafeArea, false);
+        setAttribute(Qt::WA_TranslucentBackground);
+    }
+#endif
+    m_logAction = new QAction(QIcon::fromTheme(QIcon::ThemeIcon::FormatJustifyLeft), tr("Show &Log"), this);
+    m_logAction->setCheckable(true);
 
+    auto *sidebar = new QListWidget;
+    sidebar->setItemDelegate(new SidebarDelegate(sidebar));
+    sidebar->setFrameShape(QFrame::NoFrame);
+    sidebar->setAttribute(Qt::WA_MacShowFocusRect, false);
+    sidebar->viewport()->setAutoFillBackground(false);
+    sidebar->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sidebar->setIconSize(QSize(18, 18));
+    sidebar->setFixedWidth(200);
+    m_pages = new QStackedWidget;
+    auto addPage = [this, sidebar](QWidget *page, const QIcon &icon, const QString &text) {
+        new QListWidgetItem(icon, text, sidebar);
+        m_pages->addWidget(page);
+    };
     m_editor = new PatchEditor;
-    auto *tabs = new QTabWidget;
-    tabs->addTab(m_editor, tr("Patches"));
-    tabs->addTab(buildTab(), tr("Build"));
-    tabs->addTab(flashTab(), tr("Flash"));
-    tabs->addTab(new MainWindow, tr("Install apps"));
+    addPage(m_editor, QIcon::fromTheme(QIcon::ThemeIcon::DocumentProperties), tr("Patches"));
+    addPage(buildTab(), QIcon::fromTheme(QStringLiteral("applications-development")), tr("Build"));
+    addPage(flashTab(), QIcon::fromTheme(QIcon::ThemeIcon::MediaFlash), tr("Flash"));
+    addPage(new MainWindow, QIcon::fromTheme(QIcon::ThemeIcon::Phone), tr("Install apps"));
     m_blend = new BlendTab(m_runner, [this](const QString &text) { log(text); });
-    tabs->addTab(m_blend, tr("Blend"));
-    tabs->addTab(consoleTab(), tr("Console"));
+    addPage(m_blend, QIcon::fromTheme(QIcon::ThemeIcon::Computer), tr("Blend"));
+    addPage(consoleTab(), QIcon::fromTheme(QStringLiteral("utilities-terminal")), tr("Console"));
+
+    auto *title = new QLabel;
+    QFont titleFont = title->font();
+    titleFont.setBold(true);
+    titleFont.setPointSizeF(titleFont.pointSizeF() * 1.25);
+    title->setFont(titleFont);
+    auto *fileName = new QLabel; // the patch file, beside the Patches title
+    fileName->setForegroundRole(QPalette::PlaceholderText);
+    auto *header = new QWidget;
+    auto *headerLayout = new QHBoxLayout(header);
+    const QMargins margins = headerLayout->contentsMargins();
+    headerLayout->setContentsMargins(margins.left(), margins.top(), margins.right(), 0); // the page adds its own
+    headerLayout->addWidget(title);
+    headerLayout->addWidget(fileName);
+    headerLayout->addStretch();
+    auto showPage = [this, sidebar, title, fileName](int row) {
+        m_pages->setCurrentIndex(row);
+        title->setText(sidebar->item(row)->text());
+        fileName->setVisible(m_pages->currentWidget() == m_editor);
+    };
+    connect(sidebar, &QListWidget::currentRowChanged, this, showPage);
+    // Clicks on the empty part of the list would clear the selection, and with it the pill
+    connect(sidebar, &QListWidget::itemSelectionChanged, sidebar, [sidebar] {
+        if (sidebar->selectedItems().isEmpty() && sidebar->currentItem())
+            sidebar->currentItem()->setSelected(true);
+    });
 
     m_log = new QPlainTextEdit;
     m_log->setReadOnly(true);
     m_log->setMaximumBlockCount(20000);
     m_log->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    m_cancel = new QPushButton(tr("Cancel"));
-    m_cancel->setEnabled(false);
-    connect(m_cancel, &QPushButton::clicked, this, [this] {
+    // In a toolbar, so macOS draws them borderless: there a lone QToolButton gets a square bezel
+    auto *logBar = new QToolBar;
+    logBar->setIconSize(QSize(16, 16));
+    auto logButton = [this, logBar](QIcon::ThemeIcon icon, const QString &text, auto slot) {
+        QAction *a = logBar->addAction(QIcon::fromTheme(icon), text);
+        connect(a, &QAction::triggered, this, slot);
+        return a;
+    };
+    m_cancel = logButton(QIcon::ThemeIcon::ProcessStop, tr("Cancel"), [this] {
         if (m_runner.isRunning() && confirmStop())
             m_runner.kill();
     });
-    auto *clear = new QPushButton(tr("Clear"));
-    connect(clear, &QPushButton::clicked, m_log, &QPlainTextEdit::clear);
-    auto *saveLog = new QPushButton(tr("Save log…"));
-    connect(saveLog, &QPushButton::clicked, this, [this] {
+    static_cast<QToolButton *>(logBar->widgetForAction(m_cancel))->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_cancel->setVisible(false); // shown while a process runs
+    auto *spacer = new QWidget;
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    logBar->addWidget(spacer);
+    logButton(QIcon::ThemeIcon::EditClear, tr("Clear"), [this] { m_log->clear(); });
+    logButton(QIcon::ThemeIcon::DocumentSave, tr("Save log…"), [this] {
         const QString path = QFileDialog::getSaveFileName(this, tr("Save log"),
                                                           QDir::home().filePath(QStringLiteral("bb10mt-log.txt")),
                                                           tr("Text files (*.txt);;All files (*)"));
@@ -116,22 +232,61 @@ HubWindow::HubWindow()
             QMessageBox::warning(this, tr("Save log"),
                                  tr("Cannot save %1:\n%2").arg(QDir::toNativeSeparators(path), f.errorString()));
     });
-    auto *logButtons = new QHBoxLayout;
-    logButtons->addWidget(m_cancel);
-    logButtons->addWidget(clear);
-    logButtons->addWidget(saveLog);
-    logButtons->addStretch();
     auto *logPane = new QWidget;
     auto *logLayout = new QVBoxLayout(logPane);
-    logLayout->setContentsMargins(0, 0, 0, 0);
     logLayout->addWidget(m_log);
-    logLayout->addLayout(logButtons);
+    logLayout->addWidget(logBar);
 
     m_splitter = new QSplitter(Qt::Vertical);
-    m_splitter->addWidget(tabs);
+    m_splitter->addWidget(m_pages);
     m_splitter->addWidget(logPane);
     m_splitter->setSizes({520, 220});
-    setCentralWidget(m_splitter);
+    logPane->hide();
+    connect(m_logAction, &QAction::toggled, logPane, &QWidget::setVisible);
+
+    m_bb10mtLabel = new QLabel;
+    m_bb10mtLabel->setIndent(style()->pixelMetric(QStyle::PM_LayoutLeftMargin));
+    auto *status = new QStatusBar;
+    status->addPermanentWidget(m_bb10mtLabel, 1);
+    // Bottom right, as Xcode toggles its debug area: the header row is the title bar on macOS, where a
+    // toolbar takes the clicks
+    auto *logToggle = new QToolBar;
+    logToggle->setIconSize(QSize(16, 16));
+    logToggle->addAction(m_logAction);
+    status->addPermanentWidget(logToggle);
+    updateBb10mtLabel();
+
+    auto *content = new QWidget; // opaque, beside the translucent sidebar
+    content->setAutoFillBackground(true);
+    auto *contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->setSpacing(0);
+    contentLayout->addWidget(header);
+    contentLayout->addWidget(m_splitter, 1);
+    contentLayout->addWidget(status);
+    auto *root = new QWidget;
+    auto *rootLayout = new QHBoxLayout(root);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+    auto *sideColumn = new QVBoxLayout;
+    sideColumn->addWidget(sidebar);
+    rootLayout->addLayout(sideColumn);
+    rootLayout->addWidget(content, 1);
+    setCentralWidget(root);
+#ifdef Q_OS_MACOS
+    winId(); // creates the native window: the material and the safe area need it
+    if (cocoa)
+        macSidebarWindow(this, sidebar);
+    // Below the traffic lights the sidebar starts, beside them the page title sits (none in full screen)
+    auto useSafeArea = [sideColumn, header, headerLayout, margins](const QMargins &safe) {
+        sideColumn->setContentsMargins(0, safe.top(), 0, 0);
+        header->setMinimumHeight(safe.top());
+        header->setMaximumHeight(safe.top() > 0 ? safe.top() : QWIDGETSIZE_MAX);
+        headerLayout->setContentsMargins(margins.left(), safe.top() > 0 ? 0 : margins.top(), margins.right(), 0);
+    };
+    connect(windowHandle(), &QWindow::safeAreaMarginsChanged, this, useSafeArea);
+    useSafeArea(windowHandle()->safeAreaMargins());
+#endif
 
     QMenu *file = menuBar()->addMenu(tr("&File"));
     auto action = [this](QMenu *menu, const QString &text, const QKeySequence &key, auto slot) {
@@ -147,6 +302,7 @@ HubWindow::HubWindow()
     action(file, tr("Se&ttings…"), QKeySequence::Preferences, [this] { settingsDialog(); });
     file->addSeparator();
     action(file, tr("&Quit"), QKeySequence::Quit, [this] { close(); });
+    menuBar()->addMenu(tr("&View"))->addAction(m_logAction);
     QMenu *help = menuBar()->addMenu(tr("&Help"));
     action(help, tr("&About"), QKeySequence(), [this] {
         QMessageBox::about(this, tr("About %1").arg(QApplication::applicationName()),
@@ -156,10 +312,6 @@ HubWindow::HubWindow()
                               "<p>Credits: bb10mt by bb10root; bbinstaller (protocol from Sachesi).</p>")
                                .arg(QApplication::applicationName(), QApplication::applicationVersion()));
     });
-
-    m_bb10mtLabel = new QLabel;
-    statusBar()->addPermanentWidget(m_bb10mtLabel, 1);
-    updateBb10mtLabel();
 
     connect(&m_runner, &Runner::line, this, [this](const QString &text, bool replaceLast) {
         if (!replaceLast) {
@@ -182,20 +334,40 @@ HubWindow::HubWindow()
             after(code, crashed);
     });
 
+    // The window shows the patch file (macOS: the edited dot; the title text is hidden there)
+    auto syncTitle = [this, fileName] {
+        const QString path = m_editor->filePath();
+        setWindowFilePath(path);
+        setWindowTitle(path.isEmpty() ? tr("Untitled") + QStringLiteral("[*]") : QString());
+        setWindowModified(m_editor->isDirty());
+        fileName->setText(path.isEmpty() ? tr("Untitled") : QFileInfo(path).fileName());
+        fileName->setToolTip(QDir::toNativeSeparators(path));
+    };
+    connect(m_editor, &PatchEditor::changed, this, syncTitle);
+    syncTitle();
+
     const QString patchFile = settings.value(QStringLiteral("patchFile")).toString();
     if (!patchFile.isEmpty() && QFileInfo::exists(patchFile))
         m_editor->open(patchFile);
     if (!restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray()))
         resize(1000, 760);
     m_splitter->restoreState(settings.value(QStringLiteral("splitter")).toByteArray());
+    m_splitter->setChildrenCollapsible(false); // after restoreState, which restores it too: only Log hides the log
+    m_logAction->setChecked(settings.value(QStringLiteral("logVisible")).toBool());
+    const int page = qBound(0, settings.value(QStringLiteral("page")).toInt(), sidebar->count() - 1);
+    sidebar->setCurrentRow(page);
+    showPage(page);
 }
 
 QWidget *HubWindow::buildTab()
 {
     QSettings settings;
     auto *w = new QWidget;
-    auto *form = new QFormLayout(w);
+    auto *layout = new QVBoxLayout(w);
+    auto *card = new Card;
+    auto *form = new QFormLayout(card);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    layout->addWidget(card);
 
     m_autoloader = new QLineEdit(settings.value(QStringLiteral("autoloader")).toString());
     form->addRow(tr("Autoloader (.exe):"), browseRow(m_autoloader, this, [this] {
@@ -219,7 +391,7 @@ QWidget *HubWindow::buildTab()
     syncPatchPath();
     auto *patchRow = new QHBoxLayout;
     patchRow->addWidget(m_patchPath);
-    patchRow->addWidget(new QLabel(tr("edit it in the Patches tab")));
+    patchRow->addWidget(new QLabel(tr("edit it in Patches")));
     form->addRow(tr("patch.txt:"), patchRow);
 
     m_outDir = new QLineEdit(settings.value(QStringLiteral("outputFolder")).toString());
@@ -232,7 +404,13 @@ QWidget *HubWindow::buildTab()
 
     m_compact = new QCheckBox(tr("Compact image"));
     form->addRow(QString(), m_compact);
-    form->addRow(QString(), startButton(tr("Build"), [this] { build(); }));
+    QPushButton *buildButton = startButton(tr("Build"), [this] { build(); });
+    buildButton->setDefault(true);
+    auto *buttons = new QHBoxLayout;
+    buttons->addStretch();
+    buttons->addWidget(buildButton);
+    layout->addStretch();
+    layout->addLayout(buttons);
     return w;
 }
 
@@ -241,8 +419,12 @@ QWidget *HubWindow::flashTab()
     auto *w = new QWidget;
     auto *layout = new QVBoxLayout(w);
     auto *buttons = new QHBoxLayout;
+    buttons->addStretch();
+    buttons->addWidget(startButton(tr("Device info"), [this] { runBb10mt({QStringLiteral("info")}, QDir::homePath()); }));
+    auto *card = new Card;
+    layout->addWidget(card);
 #ifdef Q_OS_WIN
-    auto *form = new QFormLayout;
+    auto *form = new QFormLayout(card);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     auto picker = [this, form](const QString &label) {
         auto *edit = new QLineEdit;
@@ -256,7 +438,6 @@ QWidget *HubWindow::flashTab()
     };
     m_osLoader = picker(tr("OS autoloader:"));
     m_radioLoader = picker(tr("Radio autoloader:"));
-    layout->addLayout(form);
 
     auto flash = [this](QLineEdit *edit, const QString &what, bool os) {
         const QString exe = edit->text().trimmed();
@@ -272,10 +453,13 @@ QWidget *HubWindow::flashTab()
                        "expected. Flash the radio autoloader next."));
         });
     };
-    buttons->addWidget(startButton(tr("Flash OS"), [this, flash] { flash(m_osLoader, tr("OS"), true); }));
     buttons->addWidget(startButton(tr("Flash radio"), [this, flash] { flash(m_radioLoader, tr("radio"), false); }));
+    QPushButton *primary = startButton(tr("Flash OS"), [this, flash] { flash(m_osLoader, tr("OS"), true); });
 #else
     m_flashList = new QListWidget;
+    m_flashList->setAttribute(Qt::WA_MacShowFocusRect, false);
+    m_flashList->setFrameShape(QFrame::NoFrame);
+    m_flashList->viewport()->setAutoFillBackground(false); // on the card
     auto *add = new QPushButton(tr("Add…"));
     connect(add, &QPushButton::clicked, this, [this] {
         const QStringList files = QFileDialog::getOpenFileNames(this, tr("Files to flash"), QString(),
@@ -289,16 +473,13 @@ QWidget *HubWindow::flashTab()
     listButtons->addWidget(add);
     listButtons->addWidget(remove);
     listButtons->addStretch();
-    auto *listRow = new QHBoxLayout;
+    auto *listRow = new QHBoxLayout(card);
     listRow->addWidget(m_flashList);
     listRow->addLayout(listButtons);
-    layout->addLayout(listRow);
-    auto *note = new QLabel(tr("Which files bb10mt flash expects (the OS .unsigned and radio .signed bundles, "
-                               "or the _os.exe) still needs confirming on a device."));
-    note->setWordWrap(true);
-    layout->addWidget(note);
+    layout->addWidget(note(tr("Which files bb10mt flash expects (the OS .unsigned and radio .signed bundles, "
+                              "or the _os.exe) still needs confirming on a device.")));
 
-    buttons->addWidget(startButton(tr("Flash"), [this] {
+    QPushButton *primary = startButton(tr("Flash"), [this] {
         QStringList files;
         for (int i = 0; i < m_flashList->count(); ++i)
             files << m_flashList->item(i)->text();
@@ -317,14 +498,14 @@ QWidget *HubWindow::flashTab()
         }
         if (confirmFlash(this, tr("OS/radio"), QStringLiteral("bb10mt")))
             runBb10mt({QStringLiteral("flash"), QStringLiteral("-i"), files.join(u',')}, QDir::homePath());
-    }));
+    });
 #endif
-    buttons->addWidget(startButton(tr("Device info"), [this] { runBb10mt({QStringLiteral("info")}, QDir::homePath()); }));
-    buttons->addStretch();
-    layout->addLayout(buttons);
+    primary->setDefault(true);
+    buttons->addWidget(primary);
 #ifdef Q_OS_WIN
     layout->addStretch();
 #endif
+    layout->addLayout(buttons);
     return w;
 }
 
@@ -339,17 +520,22 @@ QWidget *HubWindow::consoleTab()
         if (!args.isEmpty())
             runBb10mt(args, QDir::homePath());
     });
+    run->setDefault(true);
     connect(m_consoleArgs, &QLineEdit::returnPressed, run, &QPushButton::click);
-    auto *row = new QHBoxLayout;
+    auto *card = new Card;
+    auto *row = new QHBoxLayout(card);
     row->addWidget(new QLabel(QStringLiteral("bb10mt")));
     row->addWidget(m_consoleArgs);
-    row->addWidget(run);
-    row->addWidget(startButton(tr("Help"), [this] {
+    layout->addWidget(card);
+    layout->addWidget(note(tr("Runs in your home folder: relative paths start there.")));
+    layout->addStretch();
+    auto *buttons = new QHBoxLayout;
+    buttons->addStretch();
+    buttons->addWidget(startButton(tr("Help"), [this] {
         runBb10mt({QStringLiteral("--help-complete")}, QDir::homePath());
     }));
-    layout->addLayout(row);
-    layout->addWidget(new QLabel(tr("Runs in your home folder: relative paths start there.")));
-    layout->addStretch();
+    buttons->addWidget(run);
+    layout->addLayout(buttons);
     return w;
 }
 
@@ -400,7 +586,7 @@ void HubWindow::build()
     const QStringList problems = m_editor->problems();
     if (!problems.isEmpty()) {
         QMessageBox::warning(this, tr("Build"),
-                             tr("Fix these lines in the Patches tab first:\n\n%1").arg(problems.join(u'\n')));
+                             tr("Fix these lines in Patches first:\n\n%1").arg(problems.join(u'\n')));
         return;
     }
 
@@ -444,13 +630,14 @@ void HubWindow::builtInto(const QString &outDir)
         if (fi.suffix() == QLatin1String("unsigned") || fi.size() < 100 * 1024 * 1024)
             m_flashList->addItem(QDir::toNativeSeparators(fi.absoluteFilePath()));
     }
-    log(m_flashList->count() ? tr("The Flash tab now lists %1 bundle(s) from the output folder.").arg(m_flashList->count())
+    log(m_flashList->count() ? tr("Flash now lists %1 bundle(s) from the output folder.").arg(m_flashList->count())
                              : tr("No .unsigned/.signed bundles in the output folder: add the files to flash by hand."));
 #endif
 }
 
 void HubWindow::log(const QString &text)
 {
+    m_logAction->setChecked(true);
     m_log->appendPlainText(text);
 }
 
@@ -458,7 +645,7 @@ void HubWindow::setBusy(bool busy)
 {
     for (QAbstractButton *b : std::as_const(m_startButtons))
         b->setEnabled(!busy);
-    m_cancel->setEnabled(busy);
+    m_cancel->setVisible(busy);
 }
 
 bool HubWindow::confirmStop()
@@ -475,9 +662,10 @@ void HubWindow::settingsDialog()
     QDialog d(this);
     d.setWindowTitle(tr("Settings"));
     auto *layout = new QVBoxLayout(&d);
-    auto *form = new QFormLayout;
+    auto *card = new Card;
+    auto *form = new QFormLayout(card);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-    layout->addLayout(form);
+    layout->addWidget(card);
     QSettings settings;
     QStringList tools{QStringLiteral("bb10mt"), QStringLiteral("bb-link"), QStringLiteral("bb-blend")};
 #ifdef Q_OS_MACOS
@@ -500,7 +688,7 @@ void HubWindow::settingsDialog()
         form->addRow(name + u':', row);
         edits << edit;
     }
-    layout->addWidget(new QLabel(tr("Empty: found next to this app, else on the PATH.")));
+    layout->addWidget(note(tr("Empty: found next to this app, else on the PATH.")));
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
@@ -526,12 +714,20 @@ void HubWindow::updateBb10mtLabel()
                                          : tr("bb10mt: %1").arg(QDir::toNativeSeparators(exe)));
 }
 
+void HubWindow::mousePressEvent(QMouseEvent *e)
+{
+    // macOS: the strip under the transparent title bar is ours, so moving the window by it is too
+    if (e->button() == Qt::LeftButton && e->position().y() < windowHandle()->safeAreaMargins().top())
+        windowHandle()->startSystemMove();
+    QMainWindow::mousePressEvent(e);
+}
+
 void HubWindow::closeEvent(QCloseEvent *e)
 {
     if (!m_editor->maybeSave() || (m_runner.isRunning() && !confirmStop())
         || (m_blend->isBusy()
             && QMessageBox::question(this, tr("Quit"),
-                                     tr("A scan or pairing is still running in the Blend tab. Quitting stops it "
+                                     tr("A scan or pairing is still running in Blend. Quitting stops it "
                                         "midway. Quit anyway?"),
                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
                    != QMessageBox::Yes)) {
@@ -545,5 +741,7 @@ void HubWindow::closeEvent(QCloseEvent *e)
     settings.setValue(QStringLiteral("patchFile"), m_editor->filePath());
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("splitter"), m_splitter->saveState());
+    settings.setValue(QStringLiteral("logVisible"), m_logAction->isChecked());
+    settings.setValue(QStringLiteral("page"), m_pages->currentIndex());
     e->accept();
 }

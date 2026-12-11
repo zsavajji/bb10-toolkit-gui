@@ -8,6 +8,7 @@
 class BlendTab;
 class PatchEditor;
 class QAbstractButton;
+class QAction;
 class QCheckBox;
 class QLabel;
 class QLineEdit;
@@ -15,6 +16,8 @@ class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
 class QSplitter;
+class QStackedWidget;
+class QToolButton;
 
 class HubWindow : public QMainWindow {
     Q_OBJECT
@@ -23,6 +26,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
 
 private:
     QWidget *buildTab();
@@ -47,9 +51,11 @@ private:
 
     PatchEditor *m_editor;
     BlendTab *m_blend;
+    QStackedWidget *m_pages;
     QSplitter *m_splitter;
     QPlainTextEdit *m_log;
-    QPushButton *m_cancel;
+    QAction *m_logAction;
+    QAction *m_cancel; // in the log's toolbar, visible while a process runs
     QLabel *m_bb10mtLabel;
 
     QLineEdit *m_autoloader;

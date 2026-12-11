@@ -5,7 +5,6 @@
 
 #include <QWidget>
 
-class QLabel;
 class QTreeWidget;
 
 class PatchEditor : public QWidget {
@@ -24,7 +23,7 @@ public:
     QStringList problems() const; // "line N: message" for enabled commands only
 
 signals:
-    void changed();
+    void changed(); // the file, its path or its dirty state changed
 
 private:
     void refresh(int select);
@@ -40,5 +39,4 @@ private:
     QString m_path;
     bool m_dirty = false;
     QTreeWidget *m_tree;
-    QLabel *m_pathLabel;
 };
