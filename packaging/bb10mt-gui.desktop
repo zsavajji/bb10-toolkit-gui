@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=BB10MT GUI
+Comment=Patch autoloaders, flash and install apps on BlackBerry 10
+Exec=bb10mt-gui
+Icon=bb10mt-gui
+Categories=Utility;

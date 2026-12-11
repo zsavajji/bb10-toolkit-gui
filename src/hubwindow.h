@@ -1,0 +1,64 @@
+#pragma once
+
+#include "runner.h"
+
+#include <QMainWindow>
+#include <functional>
+
+class PatchEditor;
+class QAbstractButton;
+class QCheckBox;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPlainTextEdit;
+class QPushButton;
+class QSplitter;
+
+class HubWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    HubWindow();
+
+protected:
+    void closeEvent(QCloseEvent *e) override;
+
+private:
+    QWidget *buildTab();
+    QWidget *flashTab();
+    QWidget *consoleTab();
+    QPushButton *startButton(const QString &text, const std::function<void()> &onClick);
+
+    void run(const QString &program, const QStringList &args, const QString &workDir, bool ownConsole = false,
+             std::function<void(int, bool)> after = {});
+    void runBb10mt(const QStringList &args, const QString &workDir, std::function<void(int, bool)> after = {});
+    void build();
+    void builtInto(const QString &outDir);
+    void log(const QString &text);
+    void setBusy(bool busy);
+    bool confirmStop();
+    void chooseBb10mt();
+    void updateBb10mtLabel();
+
+    Runner m_runner;
+    std::function<void(int, bool)> m_after;
+    QList<QAbstractButton *> m_startButtons; // disabled while a process runs
+
+    PatchEditor *m_editor;
+    QSplitter *m_splitter;
+    QPlainTextEdit *m_log;
+    QPushButton *m_cancel;
+    QLabel *m_bb10mtLabel;
+
+    QLineEdit *m_autoloader;
+    QLineEdit *m_patchPath;
+    QLineEdit *m_outDir;
+    QCheckBox *m_compact;
+#ifdef Q_OS_WIN
+    QLineEdit *m_osLoader;
+    QLineEdit *m_radioLoader;
+#else
+    QListWidget *m_flashList;
+#endif
+    QLineEdit *m_consoleArgs;
+};

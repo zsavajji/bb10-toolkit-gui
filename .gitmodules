@@ -1,0 +1,3 @@
+[submodule "third_party/bbinstaller"]
+	path = third_party/bbinstaller
+	url = https://github.com/zsavajji/bbinstaller.git
