@@ -35,6 +35,9 @@ private:
     void syncSwitches();
     void setRowsEnabled(const QList<int> &rows, bool on);
     void move(int delta);
+    void addSshKey(const patch::Template &t);
+    void makeHostKeys(const patch::Template &t);
+    void turnOn(const patch::Template &t);
     bool writeTo(const QString &path);
     QString baseDir() const;
 

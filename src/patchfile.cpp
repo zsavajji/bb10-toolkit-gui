@@ -1,9 +1,12 @@
 #include "patchfile.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QProcess>
 #include <QRegularExpression>
+#include <QStandardPaths>
 
 #include <algorithm>
 
@@ -296,6 +299,73 @@ void setTemplate(Document &d, const Template &t, bool on)
     }
     for (const Line &c : missing)
         d.lines.insert(at++, c);
+}
+
+QString addAuthorizedKeys(const QString &baseDir, const QByteArray &pub)
+{
+    // "<type> <base64> [comment]", as ssh-keygen writes it; a private key never looks like this
+    static const QRegularExpression keyLine(
+        QStringLiteral("^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+)\\s+([A-Za-z0-9+/]+=*)(\\s.*)?$"));
+    QList<QRegularExpressionMatch> keys;
+    for (const QString &raw : QString::fromUtf8(pub).split(u'\n')) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty())
+            continue;
+        const QRegularExpressionMatch m = keyLine.match(line);
+        if (!m.hasMatch())
+            return QStringLiteral("not an SSH public key: a .pub file holds lines like \"ssh-rsa AAAA… you@host\"");
+        if (m.captured(1).contains(QLatin1String("ed25519")))
+            return QStringLiteral("BB10's SSH server is too old for ed25519 keys. Make an RSA key and add that one:\n"
+                                  "ssh-keygen -t rsa -b 4096");
+        keys << m;
+    }
+    if (keys.isEmpty())
+        return QStringLiteral("the file is empty");
+
+    QFile f(QDir(baseDir).filePath(QLatin1String(authorizedKeysFile)));
+    QByteArray have;
+    if (f.exists()) {
+        if (!f.open(QIODevice::ReadOnly))
+            return f.errorString();
+        have = f.readAll();
+        f.close();
+    }
+    QByteArray add;
+    for (const QRegularExpressionMatch &m : std::as_const(keys)) {
+        const QByteArray blob = m.captured(2).toLatin1();
+        if (!have.contains(blob) && !add.contains(blob))
+            add += m.captured(0).toUtf8() + '\n';
+    }
+    if (add.isEmpty())
+        return {};
+    if (!have.isEmpty() && !have.endsWith('\n'))
+        add.prepend('\n');
+    if (!QDir().mkpath(QFileInfo(f).path()) || !f.open(QIODevice::Append) || f.write(add) != add.size())
+        return f.errorString();
+    return {};
+}
+
+QString createHostKeys(const QString &baseDir)
+{
+    const QString key = QDir(baseDir).filePath(QLatin1String(hostKeyFile));
+    if (QFile::exists(key) || QFile::exists(key + QStringLiteral(".pub")))
+        return QStringLiteral("there is a host key already; delete %1 and its .pub to make a new one")
+            .arg(QDir::toNativeSeparators(key));
+    const QString keygen = QStandardPaths::findExecutable(QStringLiteral("ssh-keygen"));
+    if (keygen.isEmpty())
+        return QStringLiteral("ssh-keygen not found: it comes with OpenSSH");
+    if (!QDir().mkpath(QFileInfo(key).path()))
+        return QStringLiteral("cannot create %1").arg(QDir::toNativeSeparators(QFileInfo(key).path()));
+    QProcess p;
+    p.setStandardInputFile(QProcess::nullDevice());
+    p.start(keygen, {QStringLiteral("-q"), QStringLiteral("-t"), QStringLiteral("rsa"), QStringLiteral("-m"),
+                     QStringLiteral("PEM"), QStringLiteral("-N"), QString(), QStringLiteral("-C"),
+                     QStringLiteral("bb10"), QStringLiteral("-f"), key});
+    if (!p.waitForFinished(60000) || p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
+        return QStringLiteral("ssh-keygen failed: %1")
+            .arg(p.error() == QProcess::UnknownError ? QString::fromLocal8Bit(p.readAllStandardError()).trimmed()
+                                                     : p.errorString());
+    return {};
 }
 
 bool moveLines(Document &d, QList<int> &rows, int delta)

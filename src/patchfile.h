@@ -45,6 +45,17 @@ State templateState(const Document &d, const Template &t);
 // On: enables the template's lines and adds the missing ones (after its last line, or at the end under
 // its "# name" comment). Off: disables its lines, never removes them.
 void setTemplate(Document &d, const Template &t, bool on);
+// The file the "SSH authorized key" template pushes, relative to patch.txt's folder
+inline constexpr char authorizedKeysFile[] = "patchdata/var/etc/ssh/authorized_keys2";
+// Appends the keys of an OpenSSH public key file (.pub) to authorizedKeysFile under baseDir, skipping those
+// already there. Anything that isn't a public key, a private key above all, is refused, and so are ed25519 keys:
+// BB10's sshd predates them. Returns the error, or "".
+QString addAuthorizedKeys(const QString &baseDir, const QByteArray &pub);
+// The private host key the "Persistent SSH host keys" template pushes, with its .pub, relative to patch.txt's folder
+inline constexpr char hostKeyFile[] = "patchdata/var/etc/ssh/ssh_host_rsa_key";
+// Makes that key pair with ssh-keygen, in the PEM format old OpenSSH servers read. Never replaces a key: the
+// phone's identity would change. Returns the error, or "".
+QString createHostKeys(const QString &baseDir);
 // Moves the rows (sorted line indexes) one place up (delta -1) or down (+1) and updates them. False at an edge.
 bool moveLines(Document &d, QList<int> &rows, int delta);
 QByteArray defaultFile();

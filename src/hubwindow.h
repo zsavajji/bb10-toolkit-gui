@@ -50,7 +50,7 @@ private:
     QList<QAbstractButton *> m_startButtons; // disabled while a process runs
 
     PatchEditor *m_editor;
-    BlendTab *m_blend;
+    BlendTab *m_blend = nullptr;
     QStackedWidget *m_pages;
     QSplitter *m_splitter;
     QPlainTextEdit *m_log;

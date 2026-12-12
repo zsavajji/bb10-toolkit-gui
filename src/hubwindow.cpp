@@ -1,8 +1,9 @@
 #include "hubwindow.h"
 
 #include "blendtab.h"
+#include "devicepanel.h"
 #include "card.h"
-#include "mainwindow.h" // bbinstaller
+#include "installtab.h"
 #include "patcheditor.h"
 #ifdef Q_OS_MACOS
 #include "macwindow.h"
@@ -124,6 +125,10 @@ static QLabel *note(const QString &text)
     return label;
 }
 
+// The Blend page is hidden for now: set to true to bring it and its tool settings back
+// (and BLEND in .github/workflows/build.yml, so the packages carry bb-fuse's tools again).
+constexpr bool kShowBlend = false;
+
 static bool confirmFlash(QWidget *parent, const QString &what, const QString &tool)
 {
     return QMessageBox::warning(parent, HubWindow::tr("Flash"),
@@ -168,9 +173,12 @@ HubWindow::HubWindow()
     addPage(m_editor, QIcon::fromTheme(QIcon::ThemeIcon::DocumentProperties), tr("Patches"));
     addPage(buildTab(), QIcon::fromTheme(QStringLiteral("applications-development")), tr("Build"));
     addPage(flashTab(), QIcon::fromTheme(QIcon::ThemeIcon::MediaFlash), tr("Flash"));
-    addPage(new MainWindow, QIcon::fromTheme(QIcon::ThemeIcon::Phone), tr("Install apps"));
-    m_blend = new BlendTab(m_runner, [this](const QString &text) { log(text); });
-    addPage(m_blend, QIcon::fromTheme(QIcon::ThemeIcon::Computer), tr("Blend"));
+    auto *installer = new InstallTab;
+    addPage(installer, QIcon::fromTheme(QIcon::ThemeIcon::Phone), tr("Install apps"));
+    if (kShowBlend) {
+        m_blend = new BlendTab(m_runner, [this](const QString &text) { log(text); });
+        addPage(m_blend, QIcon::fromTheme(QIcon::ThemeIcon::Computer), tr("Blend"));
+    }
     addPage(consoleTab(), QIcon::fromTheme(QStringLiteral("utilities-terminal")), tr("Console"));
 
     auto *title = new QLabel;
@@ -269,7 +277,14 @@ HubWindow::HubWindow()
     rootLayout->setContentsMargins(0, 0, 0, 0);
     rootLayout->setSpacing(0);
     auto *sideColumn = new QVBoxLayout;
+    sideColumn->setSpacing(0);
     sideColumn->addWidget(sidebar);
+    // The phone the Install apps page found, under the page list so every page shows it
+    auto *device = new DevicePanel;
+    device->setFixedWidth(sidebar->width());
+    sideColumn->addWidget(device);
+    connect(installer, &InstallTab::deviceChanged, device,
+            [installer, device] { device->setDevice(installer->device()); });
     rootLayout->addLayout(sideColumn);
     rootLayout->addWidget(content, 1);
     setCentralWidget(root);
@@ -667,10 +682,14 @@ void HubWindow::settingsDialog()
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     layout->addWidget(card);
     QSettings settings;
-    QStringList tools{QStringLiteral("bb10mt"), QStringLiteral("bb-link"), QStringLiteral("bb-blend")};
+    QStringList tools{QStringLiteral("bb10mt")};
+    if (kShowBlend) {
+        tools << QStringLiteral("bb-link");
 #ifdef Q_OS_MACOS
-    tools.insert(2, QStringLiteral("bb-tunnel"));
+        tools << QStringLiteral("bb-tunnel");
 #endif
+        tools << QStringLiteral("bb-blend");
+    }
     QList<QLineEdit *> edits;
     for (const QString &name : std::as_const(tools)) {
         auto *edit = new QLineEdit(QDir::toNativeSeparators(settings.value(QStringLiteral("toolPath/") + name).toString()));
@@ -704,7 +723,8 @@ void HubWindow::settingsDialog()
             settings.setValue(key, QDir::fromNativeSeparators(path));
     }
     updateBb10mtLabel();
-    m_blend->refresh();
+    if (m_blend)
+        m_blend->refresh();
 }
 
 void HubWindow::updateBb10mtLabel()
@@ -725,7 +745,7 @@ void HubWindow::mousePressEvent(QMouseEvent *e)
 void HubWindow::closeEvent(QCloseEvent *e)
 {
     if (!m_editor->maybeSave() || (m_runner.isRunning() && !confirmStop())
-        || (m_blend->isBusy()
+        || (m_blend && m_blend->isBusy()
             && QMessageBox::question(this, tr("Quit"),
                                      tr("A scan or pairing is still running in Blend. Quitting stops it "
                                         "midway. Quit anyway?"),

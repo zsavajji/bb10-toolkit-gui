@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -23,7 +24,58 @@ private slots:
     void templatesParse();
     void templateSwitch();
     void moveLines();
+    void authorizedKeys();
+    void hostKeys();
 };
+
+// Only public keys go in, each once; a private key never reaches the file that is pushed to the phone
+void TstPatchFile::authorizedKeys()
+{
+    QTemporaryDir dir;
+    const QString path = QDir(dir.path()).filePath(QLatin1String(authorizedKeysFile));
+    auto content = [&] {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+
+    QVERIFY(!addAuthorizedKeys(dir.path(), "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n"
+                                           "-----END OPENSSH PRIVATE KEY-----\n").isEmpty());
+    QVERIFY(!addAuthorizedKeys(dir.path(), "ssh-rsa AAAAB3Nza\n-----BEGIN OPENSSH PRIVATE KEY-----\n").isEmpty());
+    QVERIFY(!addAuthorizedKeys(dir.path(), "\n").isEmpty());
+    // BB10's sshd predates ed25519
+    QVERIFY(addAuthorizedKeys(dir.path(), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0 me@mac\n").contains(u"ed25519"));
+    QVERIFY(!QFile::exists(path));
+
+    QCOMPARE(addAuthorizedKeys(dir.path(), "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB me@mac\n"), QString());
+    QCOMPARE(addAuthorizedKeys(dir.path(), "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB me@other\n"), QString());
+    QCOMPARE(content(), QByteArray("ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB me@mac\n"));
+
+    // A file edited by hand without a final newline, and a key saved on Windows
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB me@mac");
+    f.close();
+    QCOMPARE(addAuthorizedKeys(dir.path(), "ssh-rsa AAAAB3NzaC1yc2E= work\r\n"), QString());
+    QCOMPARE(content(), QByteArray("ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB me@mac\nssh-rsa AAAAB3NzaC1yc2E= work\n"));
+}
+
+// The host keys come out in PEM, which old sshd reads, and an existing pair is never replaced
+void TstPatchFile::hostKeys()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("ssh-keygen")).isEmpty())
+        QSKIP("ssh-keygen not installed");
+    QTemporaryDir dir;
+    const QString key = QDir(dir.path()).filePath(QLatin1String(hostKeyFile));
+    QCOMPARE(createHostKeys(dir.path()), QString());
+    QFile f(key);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray pem = f.readAll();
+    QVERIFY(pem.startsWith("-----BEGIN RSA PRIVATE KEY-----"));
+    QVERIFY(QFile::exists(key + QStringLiteral(".pub")));
+    QVERIFY(!createHostKeys(dir.path()).isEmpty());
+    f.seek(0);
+    QCOMPARE(f.readAll(), pem);
+}
 
 void TstPatchFile::splitArgs_data()
 {

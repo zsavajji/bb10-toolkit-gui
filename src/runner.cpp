@@ -59,6 +59,19 @@ bool Runner::start(const QString &program, const QStringList &args, const QStrin
     m_proc->setProcessChannelMode(QProcess::MergedChannels);
     // Nobody can answer a prompt through the pipe: let it see EOF instead of waiting forever
     m_proc->setStandardInputFile(QProcess::nullDevice());
+#ifndef Q_OS_WIN
+    // bb10mt loads libusb by name: have the loader look in the program's own folder first, where the
+    // bundled copy is (Windows looks there by itself)
+#ifdef Q_OS_MACOS
+    const QString var = QStringLiteral("DYLD_LIBRARY_PATH");
+#else
+    const QString var = QStringLiteral("LD_LIBRARY_PATH");
+#endif
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString dirs = env.value(var);
+    env.insert(var, QFileInfo(program).absolutePath() + (dirs.isEmpty() ? QString() : u':' + dirs));
+    m_proc->setProcessEnvironment(env);
+#endif
 #ifdef Q_OS_WIN
     if (ownConsole) {
         m_proc->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *a) {

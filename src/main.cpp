@@ -7,10 +7,10 @@
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
-    QApplication::setApplicationName(QStringLiteral("BB10MT GUI"));
-    QApplication::setOrganizationName(QStringLiteral("bb10mt-gui"));
-    QApplication::setApplicationVersion(QStringLiteral(BB10MTGUI_VERSION));
-#ifdef BB10MTGUI_FUSION
+    QApplication::setApplicationName(QStringLiteral("BB10 Toolkit"));
+    QApplication::setOrganizationName(QStringLiteral("bb10-toolkit"));
+    QApplication::setApplicationVersion(QStringLiteral(BB10TOOLKIT_VERSION));
+#ifdef BB10TOOLKIT_FUSION
     // The AppImage carries its own Qt, which can't load the desktop's style plugins (Breeze etc.)
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
 #endif

@@ -36,7 +36,7 @@ void macSidebarWindow(QWidget *window, QWidget *sidebar)
     // down and the page title gets room above it (Qt follows through the window's safe area). AppKit then
     // drags and zooms the window from that row itself.
     NSWindow *nsWindow = view.window;
-    auto *toolbar = [[NSToolbar alloc] initWithIdentifier:@"io.github.bb10mtgui.main"];
+    auto *toolbar = [[NSToolbar alloc] initWithIdentifier:@"io.github.bb10toolkit.main"];
     nsWindow.toolbar = toolbar;
     [toolbar release];
     nsWindow.toolbarStyle = NSWindowToolbarStyleUnified;

@@ -1,7 +1,7 @@
-# bb10mt-gui — plan
+# bb10-toolkit — plan
 
 A Qt 6 Widgets (C++17, CMake) desktop hub for Windows, macOS and Linux that drives the
-`bb10mt` CLI and embeds `bbinstaller`. The CLI is used as a black box: only its commands,
+`bb10mt` CLI and installs apps with what was `bbinstaller`. The CLI is used as a black box: only its commands,
 arguments and exit codes matter.
 
 ## Sources reused
@@ -9,10 +9,10 @@ arguments and exit codes matter.
 | What | How |
 | --- | --- |
 | `bb10mt` (FPC CLI, GPLv3, github.com/bb10root/bb10mt) | Bundled binary next to the GUI executable, run with `QProcess`. |
-| `bbinstaller` (Qt 6, GPL-3.0, github.com/zsavajji/bbinstaller) | Git submodule `third_party/bbinstaller`; compile `src/bb.cpp` + `src/mainwindow.cpp` into the hub and show its `MainWindow` (a plain `QWidget`) as a tab. Not `add_subdirectory` (it would drag in its exe, CPack and CTest). |
+| `bbinstaller` (Qt 6, GPL-3.0, github.com/zsavajji/bbinstaller) | Taken into this repo on 2026-12-12 from its commit `d3fd13e` (Release 0.2.0), since this app supersedes it: `src/bb.*` (protocol), `src/installtab.*` (its `MainWindow`, now `InstallTab`), `tests/tst_bb.cpp` with its `.bar` fixtures. No submodule any more. |
 | `bb-fuse` (Java 25 + GraalVM, AGPL-3.0, github.com/JBraddockm/bb-fuse) | Git submodule `third_party/bb-fuse`; CI builds `bb-link` (and `bb-tunnel` on macOS) as native executables, bundled next to the GUI and driven as separate processes. See [Blend tab](#blend-tab-bb-fuse). |
 
-License of the hub: GPL-3.0 (it links bbinstaller code). The bb-fuse tools stay separate AGPL-3.0
+License of the hub: GPL-3.0 (it contains bbinstaller's code). The bb-fuse tools stay separate AGPL-3.0
 programs; their source is the submodule commit in the release's tagged tree.
 
 ## Pages
@@ -28,7 +28,7 @@ A sidebar switches between them (they were tabs at first; the code still says ta
      (it may ask for the device password).
    - macOS/Linux: `bb10mt flash -i <file>[,<file>]` with the OS and radio bundles from the build folder.
    - All: **Device info** = `bb10mt info`. Confirmation dialog before any flash.
-4. **Install apps**: bbinstaller's widget (.bar sideload over the USB network link).
+4. **Install apps**: .bar sideload over the USB network link (`InstallTab`).
 5. **Blend**: bb-fuse device setup, see [Blend tab](#blend-tab-bb-fuse).
 6. **Console**: `bb10mt <any args>`; **Help** = `bb10mt --help-complete`. Covers every other command.
 
@@ -74,8 +74,11 @@ enabled line (same command and arguments), off when none has, partial otherwise.
 its lines and adds the missing ones (after its last line, or at the end under a `# name` comment);
 switching it off disables them, never removes them. They are: root helpers `touch /var/rootdata/use.root`; sshd at boot
 `touch /var/rootdata/use.sshd`; BerryCore as root `touch /var/rootdata/use.berrycore`; SSH authorized
-key (push/chmod 644/chown 0:0 of `patchdata/var/etc/ssh/authorized_keys2`); persistent SSH host keys
-(`ssh_host_rsa_key` chmod 600, `.pub` chmod 644, chown 0:0).
+key (push/chmod 644/chown 0:0 of `patchdata/var/etc/ssh/authorized_keys2`, which its **Add key…** button
+writes: it appends a picked `.pub` file's keys, once each, and refuses anything that isn't a public key, and
+ed25519 keys, which BB10's sshd predates); persistent SSH host keys (`ssh_host_rsa_key` chmod 600, `.pub` chmod 644,
+chown 0:0), whose **Create keys** button runs `ssh-keygen -t rsa -m PEM` (old sshd reads only PEM) and never
+replaces an existing pair, since that would change the phone's identity.
 
 ## bb10mt batch exit codes
 
@@ -110,10 +113,15 @@ src/card.h              painted rounded section
 src/macwindow.{h,mm}    macOS sidebar material and title row
 src/runner.{h,cpp}      QProcess wrapper for bb10mt and the autoloaders
 src/fusedaemon.{h,cpp}  bb-fuse daemon protocol client
-src/blendtab.{h,cpp}    Blend tab
-tests/tst_patchfile.cpp, tst_fusedaemon.cpp, tst_patcheditor.cpp (the last drives the real widget, offscreen)
+src/blendtab.{h,cpp}    Blend tab (hidden for now)
+src/bb.{h,cpp}          the phone's install protocol (from bbinstaller)
+src/installtab.{h,cpp}  Install apps page (from bbinstaller)
+src/devicepanel.h       the connected phone under the page list
+resources/devices/      phone pictures
+tests/tst_patchfile.cpp, tst_fusedaemon.cpp, tst_patcheditor.cpp (drives the real widget, offscreen), tst_bb.cpp, tst_devicepanel.cpp
 tests/data/bb-link-listdevices.jsonl   recorded bb-link daemon exchange (listDevices, no phone)
-third_party/bbinstaller (submodule)
+tests/data/*.bar        fixtures for tst_bb
+third_party/bb10mt-bin  prebuilt bb10mt per platform, its data files, SHA256SUMS
 third_party/bb-fuse     (submodule)
 packaging/              icons, .desktop, .rc, udev rule
 .github/workflows/build.yml
@@ -180,8 +188,15 @@ zlib dynamically); on macOS `codesign --deep` re-signs them inside the app.
 
 ## Open items
 
-- Where CI gets the `bb10mt` binaries (build from source with lazbuild, or bb10mt releases).
-  For now CMake option `BUNDLE_TOOLS` and CI's drop-in folder `third_party/bb10mt-bin/<platform>/`.
+- Done: `bb10mt` ships prebuilt from `third_party/bb10mt-bin/<platform>/` (bb10root's builds from the
+  autoroot v4 package, 0.6.0.0 beta 4, with `bb10mt.ini`, `loaders.dat`, `loaders.ini`); CMake picks the
+  one for the platform being built. bb10mt has no releases upstream, and building it needs Lazarus,
+  five packages and loader resources that aren't in its repo.
+- Done: libusb ships next to `bb10mt` (CMake `LIBUSB`); `Runner` puts the program's folder first on
+  `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH`, Windows looks there by itself. CI: built from source for
+  macOS 13 (Homebrew's is built for the runner's macOS only), libusb's VS2022 x64 DLL on Windows, the
+  distro's on Linux. `bb10mt` also refers to LZO (`liblzo2.dylib`, `liblzo2.so`, `lzo2.dll`), loaded
+  only on demand: not bundled, and what needs it isn't known.
 - Which files `bb10mt flash` expects on macOS/Linux (OS `.unsigned` + radio `.signed` bundles, or the
   `_os.exe`): verify on a device.
 - Whether the cap-based autoloaders need an x86 VC runtime on a clean Windows: verify on a clean VM.

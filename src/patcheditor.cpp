@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QTimer>
@@ -166,7 +167,24 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
         });
         m_switches << box;
         grid->addWidget(box, i / 2, i % 2);
+        // The SSH switches push files from patchdata/: a button next to each makes them
+        const QString lines = all[i].lines.join(u'\n');
+        QPushButton *make = nullptr;
+        if (lines.contains(QLatin1String(authorizedKeysFile))) {
+            make = new QPushButton(tr("Add key…"));
+            make->setToolTip(tr("Adds your public SSH key (an RSA .pub file) to %1, next to the patch file")
+                                 .arg(QLatin1String(authorizedKeysFile)));
+            connect(make, &QPushButton::clicked, this, [this, t = all[i]] { addSshKey(t); });
+        } else if (lines.contains(QLatin1String(hostKeyFile))) {
+            make = new QPushButton(tr("Create keys"));
+            make->setToolTip(tr("Makes the phone's SSH host key pair in %1, next to the patch file, so the phone "
+                                "keeps one identity across flashes").arg(QLatin1String(hostKeyFile)));
+            connect(make, &QPushButton::clicked, this, [this, t = all[i]] { makeHostKeys(t); });
+        }
+        if (make)
+            grid->addWidget(make, i / 2, i % 2 + 1, Qt::AlignLeft);
     }
+    grid->setColumnStretch(2, 1);
 
     auto *card = new Card;
     auto *cardLayout = new QVBoxLayout(card);
@@ -408,6 +426,59 @@ void PatchEditor::edit(int index, bool insert)
         refresh({index});
     }
     setDirty(true);
+}
+
+void PatchEditor::addSshKey(const Template &t)
+{
+    // The key file goes in patchdata/ next to patch.txt, so the patch needs a folder first
+    if (m_path.isEmpty() && !saveAs())
+        return;
+    const QString pub = QFileDialog::getOpenFileName(this, tr("Choose your public SSH key"),
+                                                     QDir::home().filePath(QStringLiteral(".ssh")),
+                                                     tr("Public keys (*.pub);;All files (*)"));
+    if (pub.isEmpty())
+        return;
+    QFile f(pub);
+    const QString error = f.open(QIODevice::ReadOnly) ? addAuthorizedKeys(baseDir(), f.read(64 * 1024)) : f.errorString();
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this, tr("Add SSH key"), tr("Cannot add %1:\n%2").arg(QDir::toNativeSeparators(pub), error));
+        return;
+    }
+    turnOn(t);
+    QMessageBox::information(this, tr("Add SSH key"),
+                             tr("Your key is in %1. Build and flash to put it on the phone.")
+                                 .arg(QDir::toNativeSeparators(QDir(baseDir()).filePath(QLatin1String(authorizedKeysFile)))));
+}
+
+void PatchEditor::makeHostKeys(const Template &t)
+{
+    // The key files go in patchdata/ next to patch.txt, so the patch needs a folder first
+    if (m_path.isEmpty() && !saveAs())
+        return;
+    const QString key = QDir(baseDir()).filePath(QLatin1String(hostKeyFile));
+    if (!QFile::exists(key) || !QFile::exists(key + QStringLiteral(".pub"))) {
+        const QString error = createHostKeys(baseDir());
+        if (!error.isEmpty()) {
+            QMessageBox::warning(this, tr("Create SSH host keys"), tr("Cannot create the host keys:\n%1").arg(error));
+            return;
+        }
+    }
+    turnOn(t);
+    QMessageBox::information(this, tr("Create SSH host keys"),
+                             tr("The phone's SSH host keys are in %1. Keep them: every flash with this patch gives "
+                                "the phone the same identity, so SSH doesn't warn about a changed host key.")
+                                 .arg(QDir::toNativeSeparators(QFileInfo(key).path())));
+}
+
+// A button made a switch's files: the switch goes on, and the push lines lose their "source not found"
+void PatchEditor::turnOn(const Template &t)
+{
+    const bool changed = templateState(m_doc, t) != State::On;
+    if (changed)
+        setTemplate(m_doc, t, true);
+    refresh(selectedRows());
+    if (changed)
+        setDirty(true);
 }
 
 void PatchEditor::move(int delta)

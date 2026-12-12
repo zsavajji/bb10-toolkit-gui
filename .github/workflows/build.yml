@@ -11,6 +11,9 @@ env:
   # 6.10+ draws macOS 26's progress bars; 6.8 draws none. Don't go past 6.10 yet: from 6.11 Qt keeps
   # its Windows packages in per-compiler folders, which aqt (3.3.0) can't find.
   QT_VERSION: '6.10.3'
+  # The Blend page is hidden for now (kShowBlend in src/hubwindow.cpp), so bb-fuse's tools aren't
+  # built or shipped. Set both to true together.
+  BLEND: 'false'
 
 jobs:
   build:
@@ -21,7 +24,7 @@ jobs:
           # Self-contained AppImage: bundles Qt, always Fusion
           - name: linux-x86_64
             os: ubuntu-22.04
-            cmake_args: -DBB10MTGUI_FUSION=ON
+            cmake_args: -DBB10TOOLKIT_FUSION=ON
           # macOS picks its controls' look from the SDK the app links against, so build with the
           # newest one. The deployment target keeps older macOS working (13.0 is Qt 6.10's minimum).
           - name: mac-arm64
@@ -51,7 +54,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y zlib1g-dev libgl1-mesa-dev libfuse2 libxkbcommon-x11-0 libxcb-cursor0 \
+          sudo apt-get install -y zlib1g-dev libgl1-mesa-dev libfuse2 libusb-1.0-0-dev libxkbcommon-x11-0 libxcb-cursor0 \
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
 
       # Sets VCToolsRedistDir, where the app-local VC++ runtime comes from
@@ -65,7 +68,7 @@ jobs:
       # (it is macOS-only). Windows packages ship without the bb-fuse tools for now.
       # GraalVM CE 25 has no macOS Intel build after 25.0.1: setup-graalvm falls back to it there.
       - name: Set up GraalVM
-        if: runner.os != 'Windows'
+        if: env.BLEND == 'true' && runner.os != 'Windows'
         uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
@@ -74,7 +77,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build bb-fuse tools
-        if: runner.os != 'Windows'
+        if: env.BLEND == 'true' && runner.os != 'Windows'
         working-directory: third_party/bb-fuse
         run: |
           tools=bb-link
@@ -95,32 +98,52 @@ jobs:
             if [ ! -x "build/$t" ]; then echo "::error::bb-fuse build produced no build/$t"; exit 1; fi
           done
 
+      # bb10mt loads libusb when it starts; the packages carry it next to bb10mt. Linux: CMake finds
+      # the distro's (libusb-1.0-0-dev above). macOS: Homebrew's only runs on the runner's own macOS
+      # version, so build it for the deployment target. Windows: libusb's own VS2022 x64 build.
+      - name: Get libusb (macOS, Windows)
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          LIBUSB_VERSION: '1.0.30'
+        run: |
+          base=https://github.com/libusb/libusb/releases/download/v$LIBUSB_VERSION/libusb-$LIBUSB_VERSION
+          mkdir deps && cd deps
+          if [ "$RUNNER_OS" = macOS ]; then
+            curl -fsSL -o libusb.tar.bz2 "$base.tar.bz2"
+            echo "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf  libusb.tar.bz2" | shasum -a 256 -c -
+            tar xf libusb.tar.bz2
+            # exported, so that make sees it too
+            (cd "libusb-$LIBUSB_VERSION" && export MACOSX_DEPLOYMENT_TARGET=13.0 \
+              && ./configure --prefix="$PWD/../out" --disable-static && make -j4 install)
+            echo "LIBUSB=$PWD/out/lib/libusb-1.0.dylib" >> "$GITHUB_ENV"
+          else
+            curl -fsSL -o libusb.7z "$base.7z"
+            echo "7fb1dfec805b97983763d7d0ae244320da12add1003d4249c96cc4d586398c79  libusb.7z" | sha256sum -c -
+            7z e libusb.7z VS2022/MS64/dll/libusb-1.0.dll
+            echo "LIBUSB=$(cygpath -m "$PWD/libusb-1.0.dll")" >> "$GITHUB_ENV"
+          fi
+
       - name: Configure
         shell: bash
         run: |
-          VERSION=$(sed -n 's/^project(bb10mt-gui VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          VERSION=$(sed -n 's/^project(bb10-toolkit VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "ARTIFACT=bb10mt-gui-$VERSION-${{ matrix.name }}" >> "$GITHUB_ENV"
-          # Executables CMake copies next to the GUI, as a ;-separated list
+          echo "ARTIFACT=bb10-toolkit-$VERSION-${{ matrix.name }}" >> "$GITHUB_ENV"
+          # Executables CMake copies next to the GUI besides the prebuilt bb10mt, which it picks
+          # itself from third_party/bb10mt-bin: a ;-separated list
           tools=
           add_tool() {
             local path=$PWD/$1
             if [ "$RUNNER_OS" = Windows ]; then path=$(cygpath -m "$path"); else chmod +x "$path"; fi
             tools=${tools:+$tools;}$path
           }
-          # The bb10mt CLI for this platform, dropped in by hand until CI builds it
-          bin=third_party/bb10mt-bin/${{ matrix.name }}/bb10mt
-          if [ "$RUNNER_OS" = Windows ]; then bin=$bin.exe; fi
-          if [ -f "$bin" ]; then
-            add_tool "$bin"
-          else
-            echo "::warning::$bin not found: the ${{ matrix.name }} package ships without bb10mt"
-          fi
-          # bb-fuse's tools from the step above (none on Windows)
+          # bb-fuse's tools from the step above (none on Windows, none while BLEND is off)
           for t in bb-link bb-tunnel; do
             if [ -f "third_party/bb-fuse/build/$t" ]; then add_tool "third_party/bb-fuse/build/$t"; fi
           done
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }} ${tools:+"-DBUNDLE_TOOLS=$tools"}
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }} ${tools:+"-DBUNDLE_TOOLS=$tools"} \
+            ${LIBUSB:+"-DLIBUSB=$LIBUSB"}
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -140,11 +163,14 @@ jobs:
           wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy*.AppImage
           export QMAKE="$QT_ROOT_DIR/bin/qmake" OUTPUT="$ARTIFACT.AppImage"
-          # GraalVM native images link glibc and zlib dynamically: let linuxdeploy bundle bb-link's libraries too
+          # Let linuxdeploy bundle the tools' libraries too: bb10mt links libfuse.so.2, which newer
+          # distros no longer install; GraalVM native images (bb-link) link glibc and zlib dynamically
           extra=()
-          if [ -f AppDir/usr/bin/bb-link ]; then extra=(-e AppDir/usr/bin/bb-link); fi
-          ./linuxdeploy-x86_64.AppImage --appdir AppDir -e AppDir/usr/bin/bb10mt-gui "${extra[@]}" \
-            -d packaging/bb10mt-gui.desktop -i packaging/bb10mt-gui.png --plugin qt --output appimage
+          for t in bb10mt bb-link; do
+            if [ -f "AppDir/usr/bin/$t" ]; then extra+=(-e "AppDir/usr/bin/$t"); fi
+          done
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir -e AppDir/usr/bin/bb10-toolkit "${extra[@]}" \
+            -d packaging/bb10-toolkit.desktop -i packaging/bb10-toolkit.png --plugin qt --output appimage
           mkdir dist && mv "$OUTPUT" dist/
           # The AppImage can't install its udev rule: release it alongside
           cp packaging/99-blackberry.rules dist/
@@ -152,13 +178,13 @@ jobs:
       - name: Package (macOS dmg)
         if: runner.os == 'macOS'
         run: |
-          macdeployqt build/bb10mt-gui.app
+          macdeployqt build/bb10-toolkit.app
           # Apple silicon refuses unsigned code: ad-hoc sign after macdeployqt rewrote the binaries
-          # (--deep also signs the bundled bb10mt, bb-link and bb-tunnel in Contents/MacOS)
-          codesign --force --deep --sign - build/bb10mt-gui.app
-          codesign --verify --deep --strict build/bb10mt-gui.app
+          # (--deep also signs the bundled bb10mt, its data files and libusb, bb-link and bb-tunnel in Contents/MacOS)
+          codesign --force --deep --sign - build/bb10-toolkit.app
+          codesign --verify --deep --strict build/bb10-toolkit.app
           mkdir dist
-          hdiutil create -volname "BB10MT GUI" -srcfolder build/bb10mt-gui.app -ov -format UDZO "dist/$ARTIFACT.dmg"
+          hdiutil create -volname "BB10 Toolkit" -srcfolder build/bb10-toolkit.app -ov -format UDZO "dist/$ARTIFACT.dmg"
 
       - name: Package (Windows zip)
         if: runner.os == 'Windows'
@@ -166,11 +192,12 @@ jobs:
         run: |
           $app = "$env:ARTIFACT"
           New-Item -ItemType Directory $app | Out-Null
-          Copy-Item build/Release/bb10mt-gui.exe $app
-          if (Test-Path build/Release/bb10mt.exe) { Copy-Item build/Release/bb10mt.exe $app }
-          windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime "$app/bb10mt-gui.exe"
+          Copy-Item build/Release/bb10-toolkit.exe $app
+          # bb10mt, the data files it reads from its own folder, and libusb
+          Get-ChildItem build/Release/* -Include bb10mt.exe,bb10mt.ini,loaders.dat,loaders.ini,libusb-1.0.dll | Copy-Item -Destination $app
+          windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime "$app/bb10-toolkit.exe"
           Copy-Item "$env:IQTA_TOOLS/OpenSSLv3/Win_x64/bin/*.dll" $app
-          # Qt, the app and OpenSSL need the VC++ 2015-2022 runtime, which a clean Windows lacks: ship it app-local
+          # Qt, the app, OpenSSL and libusb need the VC++ 2015-2022 x64 runtime, which a clean Windows lacks: ship it app-local
           $crt = Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC14*.CRT\*.dll"
           if (-not $crt) { throw "No VC++ runtime DLLs in '$env:VCToolsRedistDir\x64\Microsoft.VC14*.CRT'" }
           $crt | Copy-Item -Destination $app
@@ -201,7 +228,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag=$GITHUB_REF_NAME
           else
-            tag=v$(sed -n 's/^project(bb10mt-gui VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+            tag=v$(sed -n 's/^project(bb10-toolkit VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
             if gh release view "$tag" >/dev/null 2>&1; then
               echo "$tag is already released; bump the version in CMakeLists.txt for a new release"
               tag=
@@ -218,5 +245,5 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: BB10MT GUI ${{ steps.tag.outputs.tag }}
+          name: BB10 Toolkit ${{ steps.tag.outputs.tag }}
           files: dist/*
