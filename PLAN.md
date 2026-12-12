@@ -200,7 +200,7 @@ zlib dynamically); on macOS `codesign --deep` re-signs them inside the app.
 - Which files `bb10mt flash` expects on macOS/Linux (OS `.unsigned` + radio `.signed` bundles, or the
   `_os.exe`): verify on a device.
 - Whether the cap-based autoloaders need an x86 VC runtime on a clean Windows: verify on a clean VM.
-- Download location of the BlackBerry USB driver for the README.
+- Whether `bb10mt.exe` (libusb) can reach the phone with BlackBerry's driver, or needs WinUSB (Zadig).
 - Blend over USB: whether it also needs the tunnel (bb-tunnel keys a tunnel by "USB host−1 or Wi-Fi
   address").
 - Whether bb-link works on Windows; if it does, build it on the Windows runner too (GraalVM CE 25

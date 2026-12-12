@@ -68,8 +68,11 @@ and `loaders.ini` it reads from its own folder, and libusb.
 
 ### First run
 
-**Windows**: install the BlackBerry USB driver, which the autoloaders and app installs need
-(**TODO: add the driver's download link**). Keep the DLLs that come in the zip next to
+**Windows**: install BlackBerry's USB drivers, which the autoloaders and app installs need. They
+come with BlackBerry's
+[BlackBerry 10 Desktop Software](https://archive.lunar-project.org/BlackBerry%2010/Desktop%20Software/BlackBerry%20Desktop%20Software%20%5BBlend%20%26%20Link%5D/)
+(`BlackBerryDesktopSoftware_1.2.0.52_B59.exe`, on archive.lunar-project.org). The drivers are
+always installed; you can skip BlackBerry Link and Blend. Keep the DLLs that come in the zip next to
 `bb10-toolkit.exe`. If they go missing, install the Microsoft Visual C++ 2015–2022 Redistributable
 (x64). To flash, run the patched `<name>_os.exe` first, then `<name>_radio.exe`. The error the OS
 autoloader shows at the end is expected. Each autoloader opens its own console window and may ask
