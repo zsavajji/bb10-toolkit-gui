@@ -38,7 +38,7 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -129,6 +129,11 @@ jobs:
         run: |
           VERSION=$(sed -n 's/^project(bb10-toolkit VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # The packages are named after the project version: a release tag has to match it
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the version in CMakeLists.txt ($VERSION)"
+            exit 1
+          fi
           echo "ARTIFACT=bb10-toolkit-$VERSION-${{ matrix.name }}" >> "$GITHUB_ENV"
           # Executables CMake copies next to the GUI besides the prebuilt bb10mt, which it picks
           # itself from third_party/bb10mt-bin: a ;-separated list
@@ -204,46 +209,25 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Compress-Archive -Path $app -DestinationPath "dist/$app.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT }}
           path: dist/*
           if-no-files-found: error
 
-  # A v* tag releases under that tag. A branch push releases v<project version> once:
-  # bump the version in CMakeLists.txt to publish the next one.
+  # Pushing a v* tag publishes the packages as a release under that tag. Branch pushes only build.
   release:
-    if: github.event_name == 'push'
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Pick the release tag
-        id: tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            tag=$GITHUB_REF_NAME
-          else
-            tag=v$(sed -n 's/^project(bb10-toolkit VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-            if gh release view "$tag" >/dev/null 2>&1; then
-              echo "$tag is already released; bump the version in CMakeLists.txt for a new release"
-              tag=
-            fi
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
-        if: steps.tag.outputs.tag != ''
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        if: steps.tag.outputs.tag != ''
+      - uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: BB10 Toolkit ${{ steps.tag.outputs.tag }}
+          name: BB10 Toolkit ${{ github.ref_name }}
           files: dist/*

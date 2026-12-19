@@ -155,9 +155,9 @@ bb-tunnel can embed them, and they hold your pairing's private key.
 
 ### Releases
 
-Every push builds all packages with GitHub Actions (see the run's *Artifacts*). A push to `master`
-publishes them as release `v<version>` the first time that version appears: bump `VERSION` in
-`CMakeLists.txt` to release again. Pushing a `v*` tag also publishes a release.
+Every push builds all packages with GitHub Actions (see the run's *Artifacts*). To publish a
+release, set `VERSION` in `CMakeLists.txt` and push a matching `v<version>` tag: the tag's build
+attaches the packages to a release of that name.
 
 ## License
 
