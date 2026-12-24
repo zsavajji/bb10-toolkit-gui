@@ -200,8 +200,8 @@ zlib dynamically); on macOS `codesign --deep` re-signs them inside the app.
 - Done: libusb ships next to `bb10mt` (CMake `LIBUSB`); `Runner` puts the program's folder first on
   `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH`, Windows looks there by itself. CI: built from source for
   macOS 13 (Homebrew's is built for the runner's macOS only), libusb's VS2022 x64 DLL on Windows, the
-  distro's on Linux. `bb10mt` also refers to LZO (`liblzo2.dylib`, `liblzo2.so`, `lzo2.dll`), loaded
-  only on demand: not bundled, and what needs it isn't known.
+  distro's on Linux. `bb10mt` also loads LZO when it starts
+  and crashes without it: CMake bundles conda-forge's build the same way, and CI starts each package's bb10mt.
 - `bb10mt flash` with the two .exe files, its exit codes and its password prompt: verify on a device.
 - Whether the cap-based autoloaders need an x86 VC runtime on a clean Windows: verify on a clean VM.
 - Whether `bb10mt.exe` (libusb) can reach the phone with BlackBerry's driver, or needs WinUSB (Zadig).

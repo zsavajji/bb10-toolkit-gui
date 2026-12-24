@@ -33,7 +33,7 @@ Patching and flashing are the work of **[bb10mt](https://github.com/bb10root/bb1
   model, its name, model number, OS version and address.
 - **One log for everything**: it opens by itself when something runs, and has **Cancel** and
   **Save log**.
-- **Ready to run**: each package carries `bb10mt` and libusb for its platform, so there is nothing
+- **Ready to run**: each package carries `bb10mt`, libusb and LZO for its platform, so there is nothing
   else to install. **File → Settings** lets you point to another `bb10mt`.
 - **Native look**: a System Settings-style sidebar, with the translucent sidebar on macOS.
 - **Blend** (coming, hidden in this release): set a phone up for BlackBerry Blend with bb-fuse's
@@ -69,7 +69,7 @@ Get the latest package from [Releases](https://github.com/zsavajji/bb10-toolkit-
 | Linux x86_64 | AppImage, plus `99-blackberry.rules` (udev rule) |
 
 Each package carries `bb10mt` 0.6.0.0 beta 8 for its platform, with the `bb10mt.ini`, `loaders.dat`
-and `loaders.ini` it reads from its own folder, and libusb.
+and `loaders.ini` it reads from its own folder, libusb and LZO.
 
 ### First run
 
@@ -140,7 +140,8 @@ your own next to the app, on `PATH`, or choose it in Settings.
 
 libusb goes next to `bb10mt` under the name it loads (`libusb-1.0.dylib`, `libusb-1.0.so`,
 `libusb-1.0.dll`): the one CMake finds (Homebrew's, the distro's `-dev` package), or
-`-DLIBUSB=<file>`, which Windows needs. Other options:
+`-DLIBUSB=<file>`, which Windows needs. LZO, which bb10mt doesn't start without, goes there too: CMake
+downloads conda-forge's build, pinned by hash. Other options:
 
 - `-DBUNDLE_TOOLS=a;b` copies more executables there, such as `bb-link`, or another `bb10mt` to use
   instead. The app looks for its tools next to itself, then on `PATH`.
@@ -181,4 +182,5 @@ bb10mt is GPLv3.
 - With the Blend page on, the macOS and Linux packages also ship `bb-link` (and on macOS
   `bb-tunnel`), built from the `third_party/bb-fuse` submodule. They are separate programs under the
   AGPL-3.0; their source is the submodule commit in the same tagged tree as the release.
-- libusb (LGPL-2.1) ships unchanged next to `bb10mt`, which loads it at run time.
+- libusb (LGPL-2.1) ships unchanged next to `bb10mt`, which loads it at run time. So does
+  [LZO](https://www.oberhumer.com/opensource/lzo/) 2.10 (GPL-2.0-or-later), in conda-forge's build.

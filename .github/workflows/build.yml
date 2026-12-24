@@ -187,15 +187,25 @@ jobs:
           mkdir dist && mv "$OUTPUT" dist/
           # The AppImage can't install its udev rule: release it alongside
           cp packaging/99-blackberry.rules dist/
+          # bb10mt has to start with the libraries in the package, not the runner's (no phone needed)
+          "dist/$OUTPUT" --appimage-extract >/dev/null
+          out=$(LD_DEBUG=files LD_LIBRARY_PATH="$PWD/squashfs-root/usr/bin" squashfs-root/usr/bin/bb10mt --version 2>&1 </dev/null || true)
+          grep "BB10 MultiTool version" <<<"$out"
+          for lib in liblzo2.so libusb-1.0.so; do grep -m1 "calling init: $PWD/squashfs-root/usr/bin/$lib" <<<"$out"; done
 
       - name: Package (macOS dmg)
         if: runner.os == 'macOS'
         run: |
           macdeployqt build/bb10-toolkit.app
           # Apple silicon refuses unsigned code: ad-hoc sign after macdeployqt rewrote the binaries
-          # (--deep also signs the bundled bb10mt, its data files and libusb, bb-link and bb-tunnel in Contents/MacOS)
+          # (--deep also signs the bundled bb10mt, its data files, libusb and LZO, bb-link and bb-tunnel in Contents/MacOS)
           codesign --force --deep --sign - build/bb10-toolkit.app
           codesign --verify --deep --strict build/bb10-toolkit.app
+          # bb10mt has to start with the libraries in the app, not Homebrew's (no phone needed)
+          dir=$PWD/build/bb10-toolkit.app/Contents/MacOS
+          out=$(DYLD_PRINT_LIBRARIES=1 DYLD_LIBRARY_PATH="$dir" "$dir/bb10mt" --version 2>&1 </dev/null || true)
+          grep "BB10 MultiTool version" <<<"$out"
+          for lib in liblzo2.dylib libusb-1.0.dylib; do grep -m1 "$dir/$lib" <<<"$out"; done
           mkdir dist
           hdiutil create -volname "BB10 Toolkit" -srcfolder build/bb10-toolkit.app -ov -format UDZO "dist/$ARTIFACT.dmg"
 
@@ -206,16 +216,22 @@ jobs:
           $app = "$env:ARTIFACT"
           New-Item -ItemType Directory $app | Out-Null
           Copy-Item build/Release/bb10-toolkit.exe $app
-          # bb10mt, the data files it reads from its own folder, and libusb
-          Get-ChildItem build/Release/* -Include bb10mt.exe,bb10mt.ini,loaders.dat,loaders.ini,libusb-1.0.dll | Copy-Item -Destination $app
+          # bb10mt, the data files it reads from its own folder, libusb and LZO
+          Get-ChildItem build/Release/* -Include bb10mt.exe,bb10mt.ini,loaders.dat,loaders.ini,libusb-1.0.dll,lzo2.dll | Copy-Item -Destination $app
           # --force-openssl: windeployqt leaves Qt's OpenSSL plugin out otherwise, and the app falls back to Schannel
           windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime --force-openssl "$app/bb10-toolkit.exe"
           if (-not (Test-Path "$app/tls/qopensslbackend.dll")) { throw "windeployqt didn't deploy tls/qopensslbackend.dll" }
           Copy-Item "$env:IQTA_TOOLS/OpenSSLv3/Win_x64/bin/*.dll" $app
-          # Qt, the app, OpenSSL and libusb need the VC++ 2015-2022 x64 runtime, which a clean Windows lacks: ship it app-local
+          # Qt, the app, OpenSSL, libusb and LZO need the VC++ 2015-2022 x64 runtime, which a clean Windows lacks: ship it app-local
           $crt = Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC14*.CRT\*.dll"
           if (-not $crt) { throw "No VC++ runtime DLLs in '$env:VCToolsRedistDir\x64\Microsoft.VC14*.CRT'" }
           $crt | Copy-Item -Destination $app
+          # bb10mt has to start with the DLLs in the package, not the runner's (no phone needed)
+          $path = $env:PATH; $env:PATH = "$env:SystemRoot\System32"
+          $out = & "$app/bb10mt.exe" --version 2>&1 | Out-String
+          $env:PATH = $path
+          $out
+          if ($out -notmatch 'BB10 MultiTool version') { throw "The packaged bb10mt.exe doesn't start" }
           New-Item -ItemType Directory dist | Out-Null
           Compress-Archive -Path $app -DestinationPath "dist/$app.zip"
 

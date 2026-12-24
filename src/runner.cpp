@@ -61,8 +61,8 @@ bool Runner::start(const QString &program, const QStringList &args, const QStrin
     // stdin stays an open pipe, not the null device: at a password prompt EOF could count as an empty
     // password, and too many wrong ones wipe the phone. A prompt waits for write() or kill().
 #ifndef Q_OS_WIN
-    // bb10mt loads libusb by name: have the loader look in the program's own folder first, where the
-    // bundled copy is (Windows looks there by itself)
+    // bb10mt loads libusb and LZO by name: have the loader look in the program's own folder first, where the
+    // bundled copies are (Windows looks there by itself)
 #ifdef Q_OS_MACOS
     const QString var = QStringLiteral("DYLD_LIBRARY_PATH");
 #else
