@@ -4,22 +4,27 @@ A desktop app for BlackBerry 10 phones. In one window you can edit a `patch.txt`
 autoloaders, flash them, sideload `.bar` apps and run any `bb10mt` command, without a terminal.
 For Windows, macOS (Apple silicon and Intel) and Linux.
 
-Under the hood it is a Qt 6 front end for [bb10mt](https://github.com/bb10root/bb10mt), and it takes
-over app installs from [bbinstaller](https://github.com/zsavajji/bbinstaller), which it replaces.
+Patching and flashing are the work of **[bb10mt](https://github.com/bb10root/bb10mt) by Oleksandr
+([bb10root](https://github.com/bb10root))**. This app is a Qt 6 front end for it, and it takes over app installs from [bbinstaller](https://github.com/zsavajji/bbinstaller), which it replaces.
 
 ## Features
 
-- **Patches**: open, edit and save `patch.txt` line by line. Each line is checked the way bb10mt
+- **Start**: choose how to begin. Patch your own autoloader (Patches, Build, then Flash), or go straight to
+  Flash with prebuilt `_os.exe` and `_radio.exe` files.
+- **Patches**: open, edit and save `patch.txt` line by line. Each line says what it does and is checked the way bb10mt
   reads it, so mistakes show up before you build.
   - The ready-made autoroot v4 patches are switches: root helpers, SSH daemon at boot, BerryCore
     apps as root, SSH authorized key, persistent SSH host keys.
   - **Add key…** puts your public RSA key (`~/.ssh/*.pub`) in the file the SSH key patch pushes.
     BB10's sshd doesn't accept ed25519 keys. **Create keys** makes the phone's host key pair with
     `ssh-keygen`.
+  - The title shows where the patch file is saved and whether it has unsaved changes.
   - Select several lines to switch them on or off, move them, remove them or drag them.
 - **Build**: turns an autoloader and a `patch.txt` into patched `<name>_os.exe` and
   `<name>_radio.exe` (`bb10mt batch`), with an option to compact the image.
-- **Flash**: on Windows it runs the patched autoloaders. On macOS and Linux it uses `bb10mt flash`.
+- **Flash**: takes the `_os.exe` and `_radio.exe` autoloaders, from Build or prebuilt. On Windows it runs
+  them. On macOS and Linux `bb10mt flash` writes both in one go, and the app asks for the device
+  password if bb10mt needs it.
   **Device info** reads the phone's details.
 - **Install apps**: drop `.bar` files to sideload them over the USB network link, with progress for
   each app. Enter the device password if the phone has one.
@@ -41,10 +46,10 @@ over app installs from [bbinstaller](https://github.com/zsavajji/bbinstaller), w
 
 BB10 Toolkit stands on the work of two projects. Thank you to both.
 
-- **[bb10mt](https://github.com/bb10root/bb10mt)** by **bb10root** is the command-line tool that does
-  the real work: patching autoloaders, flashing, reading device info. Every Build, Flash, Device info
+- **[bb10mt](https://github.com/bb10root/bb10mt)** by **Oleksandr** ([bb10root](https://github.com/bb10root))
+  is the command-line tool that does the real work: patching autoloaders, flashing, reading device info. Every Build, Flash, Device info
   and Console action runs it. This app is only a window around it. The bundled binaries are
-  bb10root's own builds from the autoroot v4 package.
+  Oleksandr's own builds, provided by him.
 - **[bb-fuse](https://github.com/JBraddockm/bb-fuse)** by **JBraddockm** provides `bb-link` and
   `bb-tunnel`, which find, pair and talk to BB10 phones on modern systems and bring BlackBerry Blend
   back. The Blend page is built on them.
@@ -63,7 +68,7 @@ Get the latest package from [Releases](https://github.com/zsavajji/bb10-toolkit-
 | macOS x64 (Intel) | `.dmg` |
 | Linux x86_64 | AppImage, plus `99-blackberry.rules` (udev rule) |
 
-Each package carries `bb10mt` 0.6.0.0 beta 4 for its platform, with the `bb10mt.ini`, `loaders.dat`
+Each package carries `bb10mt` 0.6.0.0 beta 8 for its platform, with the `bb10mt.ini`, `loaders.dat`
 and `loaders.ini` it reads from its own folder, and libusb.
 
 ### First run
@@ -127,9 +132,11 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build
 
 The build copies the prebuilt `bb10mt` for its platform next to the GUI executable (into
 `bb10-toolkit.app/Contents/MacOS` on macOS; `cmake --install` puts it in `bin/` on Linux), with its
-data files. It comes from `third_party/bb10mt-bin/<platform>/`, where `<platform>` is
-`linux-x86_64`, `mac-arm64`, `mac-x64` or `win-x64`. Any other platform builds without `bb10mt`, and
-CMake warns.
+data files. They aren't in the repo: CMake downloads their archive from `-DBB10MT_URL=<link>` (or the
+`BB10MT_URL` environment variable) and checks its SHA-256, or takes them from an unpacked folder with
+`-DFETCHCONTENT_SOURCE_DIR_BB10MT=<folder>`. The archive has builds for Linux x86_64, macOS (arm64, x64)
+and Windows x64. Without it, or on another platform, the app builds without `bb10mt` and CMake warns: put
+your own next to the app, on `PATH`, or choose it in Settings.
 
 libusb goes next to `bb10mt` under the name it loads (`libusb-1.0.dylib`, `libusb-1.0.so`,
 `libusb-1.0.dll`): the one CMake finds (Homebrew's, the distro's `-dev` package), or
@@ -159,14 +166,18 @@ Every push builds all packages with GitHub Actions (see the run's *Artifacts*). 
 release, set `VERSION` in `CMakeLists.txt` and push a matching `v<version>` tag: the tag's build
 attaches the packages to a release of that name.
 
+CI downloads the bb10mt archive from the link in the `BB10MT_URL` repository secret. To ship another
+bb10mt, change that link and the hash in `CMakeLists.txt`.
+
 ## License
 
 GPL-3.0 (see [LICENSE](LICENSE)). The app installer is bbinstaller's code (GPL-3.0-only), and
 bb10mt is GPLv3.
 
-- The `bb10mt` binaries in `third_party/bb10mt-bin` are bb10root's builds from the autoroot v4
-  package, unchanged, with that package's `bb10mt.ini`, `loaders.dat` and `loaders.ini`.
-  `shasum -a 256 -c SHA256SUMS` in that folder checks them.
+- The bundled `bb10mt` binaries are Oleksandr's (bb10root) own builds
+  (0.6.0.0 beta 8), unchanged.
+  `bb10mt.ini`, `loaders.dat` and `loaders.ini` come from the autoroot v4 package.
+  `shasum -a 256 -c SHA256SUMS` in the unpacked archive checks them.
 - With the Blend page on, the macOS and Linux packages also ship `bb-link` (and on macOS
   `bb-tunnel`), built from the `third_party/bb-fuse` submodule. They are separate programs under the
   AGPL-3.0; their source is the submodule commit in the same tagged tree as the release.

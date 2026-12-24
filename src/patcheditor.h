@@ -6,7 +6,9 @@
 
 #include <QWidget>
 
+class QAction;
 class QCheckBox;
+class QLabel;
 class QTreeWidget;
 
 class PatchEditor : public QWidget {
@@ -35,6 +37,7 @@ private:
     void syncSwitches();
     void setRowsEnabled(const QList<int> &rows, bool on);
     void move(int delta);
+    bool needFolder(const QString &title); // false: the patch file is still untitled
     void addSshKey(const patch::Template &t);
     void makeHostKeys(const patch::Template &t);
     void turnOn(const patch::Template &t);
@@ -46,4 +49,6 @@ private:
     bool m_dirty = false;
     QTreeWidget *m_tree;
     QList<QCheckBox *> m_switches;
+    QList<QLabel *> m_abouts; // under each switch: what it does, or what it still needs
+    QAction *m_save;
 };

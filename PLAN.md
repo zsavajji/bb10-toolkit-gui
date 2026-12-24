@@ -17,7 +17,9 @@ programs; their source is the submodule commit in the release's tagged tree.
 
 ## Pages
 
-A sidebar switches between them (they were tabs at first; the code still says tab).
+A sidebar switches between them (they were tabs at first; the code still says tab). The app opens on
+**Start**, which offers two ways in: patch your own autoloader (→ Patches) or use prebuilt `_os.exe` and
+`_radio.exe` files (→ Flash).
 
 1. **Patches**: open/edit/save `patch.txt`: switches for the ready-made patches above the list of lines.
 2. **Build**: `bb10mt batch -i <autoloader.exe> -s <patch.txt> -o <outdir> [-c]`, cwd = folder of patch.txt
@@ -26,7 +28,10 @@ A sidebar switches between them (they were tabs at first; the code still says ta
    - Windows: run `<name>_os.exe`, then `<name>_radio.exe` (autoroot v4 flow). The error the OS
      autoloader shows at the end is expected. Each autoloader gets its own console window
      (it may ask for the device password).
-   - macOS/Linux: `bb10mt flash -i <file>[,<file>]` with the OS and radio bundles from the build folder.
+   - macOS/Linux: `bb10mt flash -i <name>_os.exe,<name>_radio.exe` (beta 8 takes the .exe files directly);
+     either one alone works too.
+   - bb10mt's `Enter password (n/m):` prompt opens a dialog. Its stdin is an open pipe, never the null
+     device: at EOF it might send empty passwords, and too many wrong ones wipe the phone.
    - All: **Device info** = `bb10mt info`. Confirmation dialog before any flash.
 4. **Install apps**: .bar sideload over the USB network link (`InstallTab`).
 5. **Blend**: bb-fuse device setup, see [Blend tab](#blend-tab-bb-fuse).
@@ -84,7 +89,8 @@ replaces an existing pair, since that would change the phone's identity.
 
 0 ok · 1 input file missing · 2 OS bundle not found / compaction failed · 3 not enough disk space
 (needs 4× the autoloader size) · 4 nothing to pack · 5 rebuilding an autoloader failed · 255 (-1)
-UFS or LST file not found.
+UFS or LST file not found. An autoloader without a radio (an `_os.exe`) also gives 1, after leaving an
+`_os.exe` and a radio-less `_radio.exe` in the output folder.
 
 ## Platform notes
 
@@ -118,10 +124,9 @@ src/bb.{h,cpp}          the phone's install protocol (from bbinstaller)
 src/installtab.{h,cpp}  Install apps page (from bbinstaller)
 src/devicepanel.h       the connected phone under the page list
 resources/devices/      phone pictures
-tests/tst_patchfile.cpp, tst_fusedaemon.cpp, tst_patcheditor.cpp (drives the real widget, offscreen), tst_bb.cpp, tst_devicepanel.cpp
+tests/tst_patchfile.cpp, tst_fusedaemon.cpp, tst_patcheditor.cpp (drives the real widget, offscreen), tst_bb.cpp, tst_devicepanel.cpp, tst_runner.cpp (password prompt)
 tests/data/bb-link-listdevices.jsonl   recorded bb-link daemon exchange (listDevices, no phone)
 tests/data/*.bar        fixtures for tst_bb
-third_party/bb10mt-bin  prebuilt bb10mt per platform, its data files, SHA256SUMS
 third_party/bb-fuse     (submodule)
 packaging/              icons, .desktop, .rc, udev rule
 .github/workflows/build.yml
@@ -188,8 +193,8 @@ zlib dynamically); on macOS `codesign --deep` re-signs them inside the app.
 
 ## Open items
 
-- Done: `bb10mt` ships prebuilt from `third_party/bb10mt-bin/<platform>/` (bb10root's builds from the
-  autoroot v4 package, 0.6.0.0 beta 4, with `bb10mt.ini`, `loaders.dat`, `loaders.ini`); CMake picks the
+- Done: `bb10mt` ships prebuilt, downloaded by CMake from `BB10MT_URL` (a repository secret in CI), not tracked (built by Oleksandr, bb10root,
+  0.6.0.0 beta 8, with the autoroot v4 package's `bb10mt.ini`, `loaders.dat`, `loaders.ini`); CMake picks the
   one for the platform being built. bb10mt has no releases upstream, and building it needs Lazarus,
   five packages and loader resources that aren't in its repo.
 - Done: libusb ships next to `bb10mt` (CMake `LIBUSB`); `Runner` puts the program's folder first on
@@ -197,8 +202,7 @@ zlib dynamically); on macOS `codesign --deep` re-signs them inside the app.
   macOS 13 (Homebrew's is built for the runner's macOS only), libusb's VS2022 x64 DLL on Windows, the
   distro's on Linux. `bb10mt` also refers to LZO (`liblzo2.dylib`, `liblzo2.so`, `lzo2.dll`), loaded
   only on demand: not bundled, and what needs it isn't known.
-- Which files `bb10mt flash` expects on macOS/Linux (OS `.unsigned` + radio `.signed` bundles, or the
-  `_os.exe`): verify on a device.
+- `bb10mt flash` with the two .exe files, its exit codes and its password prompt: verify on a device.
 - Whether the cap-based autoloaders need an x86 VC runtime on a clean Windows: verify on a clean VM.
 - Whether `bb10mt.exe` (libusb) can reach the phone with BlackBerry's driver, or needs WinUSB (Zadig).
 - Blend over USB: whether it also needs the tunnel (bb-tunnel keys a tunnel by "USB host−1 or Wi-Fi

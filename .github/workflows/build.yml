@@ -126,7 +126,15 @@ jobs:
 
       - name: Configure
         shell: bash
+        env:
+          # The prebuilt bb10mt archive's link (CMakeLists.txt has its hash)
+          BB10MT_URL: ${{ secrets.BB10MT_URL }}
         run: |
+          # Pull requests from forks don't get secrets: only those build without bb10mt
+          if [ -z "$BB10MT_URL" ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "::error::The BB10MT_URL secret isn't set: the packages would carry no bb10mt"
+            exit 1
+          fi
           VERSION=$(sed -n 's/^project(bb10-toolkit VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           # The packages are named after the project version: a release tag has to match it
@@ -136,7 +144,7 @@ jobs:
           fi
           echo "ARTIFACT=bb10-toolkit-$VERSION-${{ matrix.name }}" >> "$GITHUB_ENV"
           # Executables CMake copies next to the GUI besides the prebuilt bb10mt, which it picks
-          # itself from third_party/bb10mt-bin: a ;-separated list
+          # itself from the archive it downloads: a ;-separated list
           tools=
           add_tool() {
             local path=$PWD/$1

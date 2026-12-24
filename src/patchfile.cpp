@@ -134,6 +134,22 @@ QString usage(const QString &command)
     return u.value(command);
 }
 
+QString about(const QString &command)
+{
+    static const QHash<QString, QString> a{
+        {QStringLiteral("mkdir"), QStringLiteral("Make a folder on the phone")},
+        {QStringLiteral("push"), QStringLiteral("Copy a file or folder to the phone")},
+        {QStringLiteral("touch"), QStringLiteral("Make an empty file on the phone")},
+        {QStringLiteral("chmod"), QStringLiteral("Set a file's permissions")},
+        {QStringLiteral("chown"), QStringLiteral("Set a file's owner")},
+        {QStringLiteral("replace"), QStringLiteral("Replace text in a file")},
+        {QStringLiteral("removeapp"), QStringLiteral("Remove apps by part of their name")},
+        {QStringLiteral("rm"), QStringLiteral("Delete files or folders on the phone")},
+        {QStringLiteral("addstring"), QStringLiteral("Add a line to a file, if missing")},
+    };
+    return a.value(command);
+}
+
 static QString checkArgs(const QString &cmd, const QStringList &a, const QString &baseDir)
 {
     const qsizetype n = a.size();
@@ -231,11 +247,15 @@ QList<Template> templates()
                            QStringLiteral("chown 0:0 \"%1\"").arg(dst)};
     };
     QList<Template> t{
-        {QStringLiteral("Root helpers"), {QStringLiteral("touch /var/rootdata/use.root")}},
-        {QStringLiteral("SSH daemon at boot"), {QStringLiteral("touch /var/rootdata/use.sshd")}},
-        {QStringLiteral("BerryCore apps as root"), {QStringLiteral("touch /var/rootdata/use.berrycore")}},
-        {QStringLiteral("SSH authorized key"), sshFile(QStringLiteral("authorized_keys2"), QStringLiteral("644"))},
-        {QStringLiteral("Persistent SSH host keys"),
+        {QStringLiteral("Root helpers"), QStringLiteral("The base for root access (__root, u_root)"),
+         {QStringLiteral("touch /var/rootdata/use.root")}},
+        {QStringLiteral("SSH daemon at boot"), QStringLiteral("Starts the phone's SSH server at every boot"),
+         {QStringLiteral("touch /var/rootdata/use.sshd")}},
+        {QStringLiteral("BerryCore apps as root"), QStringLiteral("Lets BerryCore's apps run as root"),
+         {QStringLiteral("touch /var/rootdata/use.berrycore")}},
+        {QStringLiteral("SSH authorized key"), QStringLiteral("Lets you log in over SSH with your own key"),
+         sshFile(QStringLiteral("authorized_keys2"), QStringLiteral("644"))},
+        {QStringLiteral("Persistent SSH host keys"), QStringLiteral("Same SSH identity after every flash"),
          sshFile(QStringLiteral("ssh_host_rsa_key"), QStringLiteral("600"))
              + sshFile(QStringLiteral("ssh_host_rsa_key.pub"), QStringLiteral("644"))},
     };

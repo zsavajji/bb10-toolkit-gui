@@ -32,10 +32,12 @@ Document parse(const QByteArray &utf8);
 QByteArray serialize(const Document &d);
 QStringList commands();
 QString usage(const QString &command);
+QString about(const QString &command); // what it does, in plain words
 QString validate(const Line &l, const QString &baseDir);
 
 struct Template {
     QString name;
+    QString about; // what it gives the user
     QStringList lines;
 };
 QList<Template> templates();

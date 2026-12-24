@@ -50,6 +50,7 @@ bool Runner::start(const QString &program, const QStringList &args, const QStrin
 
     m_decoder = QStringDecoder(QStringDecoder::Utf8);
     m_pending.clear();
+    m_asked.clear();
     m_open = m_afterCr = false;
 
     m_proc = new QProcess(this);
@@ -57,8 +58,8 @@ bool Runner::start(const QString &program, const QStringList &args, const QStrin
     m_proc->setArguments(args);
     m_proc->setWorkingDirectory(workDir);
     m_proc->setProcessChannelMode(QProcess::MergedChannels);
-    // Nobody can answer a prompt through the pipe: let it see EOF instead of waiting forever
-    m_proc->setStandardInputFile(QProcess::nullDevice());
+    // stdin stays an open pipe, not the null device: at a password prompt EOF could count as an empty
+    // password, and too many wrong ones wipe the phone. A prompt waits for write() or kill().
 #ifndef Q_OS_WIN
     // bb10mt loads libusb by name: have the loader look in the program's own folder first, where the
     // bundled copy is (Windows looks there by itself)
@@ -118,6 +119,12 @@ void Runner::kill()
         m_proc->kill();
 }
 
+void Runner::write(const QByteArray &input)
+{
+    if (m_proc)
+        m_proc->write(input);
+}
+
 void Runner::read()
 {
     if (!m_proc)
@@ -133,11 +140,15 @@ void Runner::read()
         }
         if (c == u'\n') {
             emitLine(m_pending);
+            checkPrompt();
+            m_asked.clear();
             m_open = false;
             m_pending.clear();
         } else if (c == u'\r') {
             // Progress output rewrites the line in place: the next text replaces it
             emitLine(m_pending);
+            checkPrompt();
+            m_asked.clear();
             m_open = true;
             m_afterCr = true;
             m_pending.clear();
@@ -148,8 +159,20 @@ void Runner::read()
     // Show a line that hasn't ended yet (a prompt, a progress bar), replaced once it grows
     if (!text.isEmpty() && !m_pending.isEmpty()) {
         emitLine(m_pending);
+        checkPrompt();
         m_open = true;
     }
+}
+
+void Runner::checkPrompt()
+{
+    static const QRegularExpression prompt(QStringLiteral("Enter password \\([^)]*\\):\\s*$"));
+    const QRegularExpressionMatch m = prompt.match(m_pending);
+    const QString line = m_pending.trimmed();
+    if (!m.hasMatch() || line == m_asked) // the same prompt again, with more of its line read
+        return;
+    m_asked = line;
+    emit passwordPrompt(m.captured().trimmed());
 }
 
 void Runner::emitLine(const QString &text)

@@ -4,7 +4,9 @@
 
 #include <QAction>
 #include <QCheckBox>
+#include <QDir>
 #include <QFile>
+#include <QLabel>
 #include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QtTest>
@@ -18,6 +20,7 @@ private slots:
     void checkboxOnSelection();
     void spaceKey();
     void moveAndRemove();
+    void explains();
 
 private:
     QCheckBox *box(const QString &name) const;
@@ -186,6 +189,31 @@ void TstPatchEditor::moveAndRemove()
                                  "\n"
                                  "# BerryCore application execution (disabled by default)\n"
                                  "#touch /var/rootdata/use.berrycore\n"));
+}
+
+// Each line and switch says what it does, and an SSH switch says when its key is still missing
+void TstPatchEditor::explains()
+{
+    auto shows = [this](const QString &text) {
+        for (QLabel *l : m_editor->findChildren<QLabel *>())
+            if (l->text() == text)
+                return true;
+        return false;
+    };
+    QCOMPARE(m_tree->topLevelItem(1)->text(3), patch::templates().first().about); // not just "an empty file"
+    for (const patch::Template &t : patch::templates())
+        QVERIFY2(!t.about.isEmpty() && shows(t.about), qPrintable(t.name));
+    for (const QString &c : patch::commands())
+        QVERIFY2(!patch::about(c).isEmpty(), qPrintable(c));
+
+    const QString needs = QStringLiteral("No key yet: click Add key…");
+    box("SSH authorized key")->click();
+    QVERIFY(shows(needs));
+    QVERIFY(m_tree->topLevelItem(10)->text(3).contains(QStringLiteral("source not found")));
+    QCOMPARE(patch::addAuthorizedKeys(m_dir->path(), "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB me@mac\n"), QString());
+    QVERIFY(m_editor->save());
+    QVERIFY(!shows(needs));
+    QCOMPARE(m_tree->topLevelItem(10)->text(3), patch::about(QStringLiteral("push")));
 }
 
 QTEST_MAIN(TstPatchEditor)

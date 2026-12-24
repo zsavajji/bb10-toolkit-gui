@@ -41,6 +41,18 @@ static QString argsText(Line l)
     return formatLine(l).mid(l.command.size() + 1);
 }
 
+// What a line does. "touch use.sshd" makes an empty file, but what counts is that it starts the SSH server: a
+// ready-made patch of one command explains its line better than the command does.
+static QString lineAbout(const Line &l)
+{
+    for (const Template &t : templates()) {
+        const Line c = parseLine(t.lines.last());
+        if (t.lines.size() == 2 && c.command == l.command && c.args == l.args)
+            return t.about;
+    }
+    return about(l.command);
+}
+
 // Rows can be dragged to a new place; the editor then puts the document in the same order
 class RowTree : public QTreeWidget {
 public:
@@ -67,10 +79,10 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
     m_tree->setAttribute(Qt::WA_MacShowFocusRect, false);
     m_tree->setFrameShape(QFrame::NoFrame);
     m_tree->viewport()->setAutoFillBackground(false); // on the card
-    m_tree->setHeaderLabels({tr("On"), tr("Command"), tr("Arguments"), tr("Problem")});
+    m_tree->setHeaderLabels({tr("On"), tr("Command"), tr("Arguments"), tr("What it does")});
     m_tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_tree->setColumnWidth(1, 110);
-    m_tree->setColumnWidth(2, 380);
+    m_tree->setColumnWidth(2, 320);
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *it) { edit(m_tree->indexOfTopLevelItem(it), false); });
     connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *it, int column) {
@@ -110,6 +122,7 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
     // In a toolbar, so macOS draws them borderless: there a lone QToolButton gets a square bezel
     auto *bar = new QToolBar;
     bar->setIconSize(QSize(16, 16));
+    bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     auto button = [&](QIcon::ThemeIcon icon, const QString &text, auto slot, const QList<QKeySequence> &keys = {}) {
         auto *a = new QAction(QIcon::fromTheme(icon), text, this);
         a->setShortcuts(keys);
@@ -118,7 +131,7 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
         m_tree->addAction(a); // its keys work while the list has focus
         bar->addAction(a);
     };
-    button(QIcon::ThemeIcon::ListAdd, tr("Add"), [this] {
+    button(QIcon::ThemeIcon::ListAdd, tr("Add command…"), [this] {
         const QList<int> rows = selectedRows();
         edit(rows.isEmpty() ? -1 : rows.last(), true);
     });
@@ -132,13 +145,20 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
         refresh(next < 0 ? QList<int>() : QList<int>{next});
         setDirty(true);
     }, {Qt::Key_Delete, Qt::Key_Backspace});
-    button(QIcon::ThemeIcon::MailMessageNew, tr("Edit"), [this] {
+    button(QIcon::ThemeIcon::MailMessageNew, tr("Edit…"), [this] {
         const QList<int> rows = selectedRows();
         if (rows.size() == 1)
             edit(rows.first(), false);
     }, {Qt::Key_Return, Qt::Key_Enter});
     button(QIcon::ThemeIcon::GoUp, tr("Move up"), [this] { move(-1); });
     button(QIcon::ThemeIcon::GoDown, tr("Move down"), [this] { move(1); });
+    auto *spacer = new QWidget;
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    bar->addWidget(spacer);
+    connect(bar->addAction(QIcon::fromTheme(QIcon::ThemeIcon::DocumentOpen), tr("Open…")), &QAction::triggered, this,
+            &PatchEditor::openDialog);
+    m_save = bar->addAction(QIcon::fromTheme(QIcon::ThemeIcon::DocumentSave), tr("Save"));
+    connect(m_save, &QAction::triggered, this, &PatchEditor::save);
 
     // Space switches the selected commands: on if any is off, otherwise off
     auto *space = new QAction(this);
@@ -166,7 +186,12 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
             setDirty(true);
         });
         m_switches << box;
-        grid->addWidget(box, i / 2, i % 2);
+        auto *about = new QLabel;
+        about->setContentsMargins(0, 0, 0, 6);
+        m_abouts << about;
+        const int row = i / 2 * 2; // the switch, and what it does under it
+        grid->addWidget(box, row, i % 2);
+        grid->addWidget(about, row + 1, i % 2);
         // The SSH switches push files from patchdata/: a button next to each makes them
         const QString lines = all[i].lines.join(u'\n');
         QPushButton *make = nullptr;
@@ -182,7 +207,7 @@ PatchEditor::PatchEditor(QWidget *parent) : QWidget(parent)
             connect(make, &QPushButton::clicked, this, [this, t = all[i]] { makeHostKeys(t); });
         }
         if (make)
-            grid->addWidget(make, i / 2, i % 2 + 1, Qt::AlignLeft);
+            grid->addWidget(make, row, i % 2 + 1, Qt::AlignLeft);
     }
     grid->setColumnStretch(2, 1);
 
@@ -293,10 +318,11 @@ void PatchEditor::refresh(const QList<int> &select)
             it->setCheckState(0, l.enabled ? Qt::Checked : Qt::Unchecked);
             it->setText(1, l.command);
             it->setText(2, argsText(l));
-            it->setText(3, validate(l, base));
-            it->setForeground(3, Qt::red);
+            const QString problem = validate(l, base);
+            it->setText(3, problem.isEmpty() ? lineAbout(l) : problem);
+            it->setForeground(3, problem.isEmpty() ? palette().color(QPalette::PlaceholderText) : QColor(Qt::red));
             for (int c = 0; c < 4; ++c)
-                it->setToolTip(c, usage(l.command));
+                it->setToolTip(c, c == 3 ? it->text(3) : usage(l.command));
         }
     }
     if (!select.isEmpty())
@@ -317,12 +343,25 @@ void PatchEditor::syncSwitches()
         m_switches[i]->setTristate(s == State::Partial);
         m_switches[i]->setCheckState(s == State::On ? Qt::Checked
                                      : s == State::Partial ? Qt::PartiallyChecked : Qt::Unchecked);
+        // An SSH switch that is on does nothing without its files: say so where the button is
+        const QString lines = all[i].lines.join(u'\n');
+        auto missing = [&](const char *file) {
+            return s != State::Off && lines.contains(QLatin1String(file))
+                   && (m_path.isEmpty() || !QFile::exists(QDir(baseDir()).filePath(QLatin1String(file))));
+        };
+        const QString needs = missing(authorizedKeysFile) ? tr("No key yet: click Add key…")
+                              : missing(hostKeyFile)      ? tr("No keys yet: click Create keys")
+                                                          : QString();
+        m_abouts[i]->setText(needs.isEmpty() ? all[i].about : needs);
+        m_abouts[i]->setForegroundRole(needs.isEmpty() ? QPalette::PlaceholderText : QPalette::Text);
     }
 }
 
 void PatchEditor::setDirty(bool dirty)
 {
     m_dirty = dirty;
+    m_save->setText(m_path.isEmpty() ? tr("Save…") : tr("Save")); // untitled: asks where
+    m_save->setEnabled(m_path.isEmpty() || dirty);
     emit changed();
 }
 
@@ -350,38 +389,40 @@ void PatchEditor::edit(int index, bool insert)
     const QString commentType = tr("Comment");
 
     QDialog dlg(this);
-    dlg.setWindowTitle(insert ? tr("Add line") : tr("Edit line"));
+    dlg.setWindowTitle(insert ? tr("Add command") : tr("Edit line"));
     auto *type = new QComboBox;
-    type->addItems(commands());
-    type->addItem(commentType);
+    for (const QString &c : commands())
+        type->addItem(c + QStringLiteral(": ") + about(c), c);
+    type->addItem(commentType, commentType);
     auto *field = new QLineEdit;
     field->setMinimumWidth(420);
     auto *use = new QLabel;
+    use->setTextFormat(Qt::PlainText); // "<path>" is no tag
     auto *problem = new QLabel;
     problem->setStyleSheet(QStringLiteral("color: red"));
     problem->setWordWrap(true);
     auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     auto *form = new QFormLayout(&dlg);
-    form->addRow(tr("Type:"), type);
+    form->addRow(tr("Command:"), type);
     form->addRow(tr("Arguments:"), field);
-    form->addRow(tr("Usage:"), use);
+    form->addRow(tr("Write it as:"), use);
     form->addRow(problem);
     form->addRow(box);
 
     if (old.kind == Kind::Command) {
-        if (type->findText(old.command) < 0)
-            type->addItem(old.command);
-        type->setCurrentText(old.command);
+        if (type->findData(old.command) < 0)
+            type->addItem(old.command, old.command);
+        type->setCurrentIndex(type->findData(old.command));
         field->setText(argsText(old));
     } else {
-        type->setCurrentText(commentType);
+        type->setCurrentIndex(type->findData(commentType));
         field->setText(old.text);
     }
 
     auto build = [&] {
         Line l;
         const QString text = field->text();
-        if (type->currentText() == commentType) {
+        if (type->currentData() == commentType) {
             if (!text.isEmpty()) {
                 l.kind = Kind::Comment;
                 // "#touch x" would read back as a disabled command
@@ -390,16 +431,17 @@ void PatchEditor::edit(int index, bool insert)
         } else {
             l.kind = Kind::Command;
             l.enabled = old.kind != Kind::Command || old.enabled;
-            l.command = type->currentText();
+            l.command = type->currentData().toString();
             l.args = splitArgs(text);
         }
         return l;
     };
     auto update = [&] {
-        const bool comment = type->currentText() == commentType;
+        const bool comment = type->currentData() == commentType;
         static_cast<QLabel *>(form->labelForField(field))->setText(comment ? tr("Text:") : tr("Arguments:"));
-        use->setText(comment ? QString() : usage(type->currentText()));
-        QString msg = validate(build(), baseDir());
+        use->setText(comment ? QString() : usage(type->currentData().toString()));
+        // A new command starts out incomplete: no error before anything is typed
+        QString msg = insert && field->text().isEmpty() ? QString() : validate(build(), baseDir());
         if (!comment && field->text().contains(u'#'))
             msg = tr("Everything after # is dropped, as bb10mt does.");
         problem->setText(msg);
@@ -428,15 +470,26 @@ void PatchEditor::edit(int index, bool insert)
     setDirty(true);
 }
 
+// The SSH files go in patchdata/ next to patch.txt, so an untitled patch is saved first. Says why: a bare
+// save panel (macOS shows no title on it) looks like the button opened the wrong dialog
+bool PatchEditor::needFolder(const QString &title)
+{
+    if (!m_path.isEmpty())
+        return true;
+    const auto answer = QMessageBox::information(
+        this, title,
+        tr("The key goes in a patchdata folder next to the patch file, and this patch file isn't saved yet.\n\n"
+           "Save it first."),
+        QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Save);
+    return answer == QMessageBox::Save && saveAs();
+}
+
 void PatchEditor::addSshKey(const Template &t)
 {
-    // The key file goes in patchdata/ next to patch.txt, so the patch needs a folder first
-    if (m_path.isEmpty() && !saveAs())
-        return;
     const QString pub = QFileDialog::getOpenFileName(this, tr("Choose your public SSH key"),
                                                      QDir::home().filePath(QStringLiteral(".ssh")),
                                                      tr("Public keys (*.pub);;All files (*)"));
-    if (pub.isEmpty())
+    if (pub.isEmpty() || !needFolder(tr("Add SSH key")))
         return;
     QFile f(pub);
     const QString error = f.open(QIODevice::ReadOnly) ? addAuthorizedKeys(baseDir(), f.read(64 * 1024)) : f.errorString();
@@ -452,8 +505,7 @@ void PatchEditor::addSshKey(const Template &t)
 
 void PatchEditor::makeHostKeys(const Template &t)
 {
-    // The key files go in patchdata/ next to patch.txt, so the patch needs a folder first
-    if (m_path.isEmpty() && !saveAs())
+    if (!needFolder(tr("Create SSH host keys")))
         return;
     const QString key = QDir(baseDir()).filePath(QLatin1String(hostKeyFile));
     if (!QFile::exists(key) || !QFile::exists(key + QStringLiteral(".pub"))) {

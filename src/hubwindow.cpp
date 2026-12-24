@@ -20,6 +20,7 @@
 #include <QFontDatabase>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -51,7 +52,8 @@ static QString batchResult(int code)
     case 0:
         return HubWindow::tr("Build finished.");
     case 1:
-        return HubWindow::tr("Build failed: input file missing.");
+        return HubWindow::tr("Build failed: the input file is missing, or has no radio in it (an _os.exe is "
+                             "already split: flash it as it is).");
     case 2:
         return HubWindow::tr("Build failed: OS bundle not found, or compaction failed.");
     case 3:
@@ -129,12 +131,15 @@ static QLabel *note(const QString &text)
 // (and BLEND in .github/workflows/build.yml, so the packages carry bb-fuse's tools again).
 constexpr bool kShowBlend = false;
 
-static bool confirmFlash(QWidget *parent, const QString &what, const QString &tool)
+// The sidebar's rows, in addPage() order, for the Start page's buttons
+enum { StartPage, PatchesPage, BuildPage, FlashPage };
+
+static bool confirmFlash(QWidget *parent, const QStringList &files, const QString &tool)
 {
     return QMessageBox::warning(parent, HubWindow::tr("Flash"),
-                                HubWindow::tr("This replaces the phone's %1. Keep it plugged in until %2 finishes. "
-                                              "Continue?")
-                                    .arg(what, tool),
+                                HubWindow::tr("This replaces the phone's software with:\n\n%1\n\nKeep the phone "
+                                              "plugged in until %2 finishes. Continue?")
+                                    .arg(files.join(u'\n'), tool),
                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
            == QMessageBox::Yes;
 }
@@ -169,6 +174,8 @@ HubWindow::HubWindow()
         new QListWidgetItem(icon, text, sidebar);
         m_pages->addWidget(page);
     };
+    addPage(startTab([sidebar](int page) { sidebar->setCurrentRow(page); }),
+            QIcon::fromTheme(QIcon::ThemeIcon::GoHome), tr("Start"));
     m_editor = new PatchEditor;
     addPage(m_editor, QIcon::fromTheme(QIcon::ThemeIcon::DocumentProperties), tr("Patches"));
     addPage(buildTab(), QIcon::fromTheme(QStringLiteral("applications-development")), tr("Build"));
@@ -188,13 +195,13 @@ HubWindow::HubWindow()
     title->setFont(titleFont);
     auto *fileName = new QLabel; // the patch file, beside the Patches title
     fileName->setForegroundRole(QPalette::PlaceholderText);
+    fileName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // a long path never widens the window
     auto *header = new QWidget;
     auto *headerLayout = new QHBoxLayout(header);
     const QMargins margins = headerLayout->contentsMargins();
     headerLayout->setContentsMargins(margins.left(), margins.top(), margins.right(), 0); // the page adds its own
     headerLayout->addWidget(title);
-    headerLayout->addWidget(fileName);
-    headerLayout->addStretch();
+    headerLayout->addWidget(fileName, 1);
     auto showPage = [this, sidebar, title, fileName](int row) {
         m_pages->setCurrentIndex(row);
         title->setText(sidebar->item(row)->text());
@@ -324,7 +331,9 @@ HubWindow::HubWindow()
                            tr("<h3>%1 %2</h3>"
                               "<p>A desktop hub for bb10mt and bbinstaller.</p>"
                               "<p>License: GPL-3.0.</p>"
-                              "<p>Credits: bb10mt by bb10root; bbinstaller (protocol from Sachesi).</p>")
+                              "<p>Patching and flashing are done by <b>bb10mt</b>, made and built by "
+                              "<a href=\"https://github.com/bb10root\">Oleksandr (bb10root)</a>.</p>"
+                              "<p>App installs: bbinstaller, with the protocol from Sachesi.</p>")
                                .arg(QApplication::applicationName(), QApplication::applicationVersion()));
     });
 
@@ -349,13 +358,30 @@ HubWindow::HubWindow()
             after(code, crashed);
     });
 
+    // Queued: the dialog's event loop must not run inside the runner's read()
+    connect(&m_runner, &Runner::passwordPrompt, this, [this](const QString &prompt) {
+        bool ok = false;
+        const QString password = QInputDialog::getText(
+            this, tr("Device password"),
+            tr("bb10mt asks for the phone's password.\n%1\n\nToo many wrong passwords wipe the phone. "
+               "Cancel stops bb10mt.").arg(prompt),
+            QLineEdit::Password, QString(), &ok);
+        if (ok && !password.isEmpty()) // an empty one would only use up an attempt
+            m_runner.write(password.toUtf8() + '\n');
+        else
+            m_runner.kill();
+    }, Qt::QueuedConnection);
+
     // The window shows the patch file (macOS: the edited dot; the title text is hidden there)
     auto syncTitle = [this, fileName] {
         const QString path = m_editor->filePath();
         setWindowFilePath(path);
         setWindowTitle(path.isEmpty() ? tr("Untitled") + QStringLiteral("[*]") : QString());
         setWindowModified(m_editor->isDirty());
-        fileName->setText(path.isEmpty() ? tr("Untitled") : QFileInfo(path).fileName());
+        const QString native = QDir::toNativeSeparators(path);
+        fileName->setText(path.isEmpty()          ? tr("Untitled, not saved to a file yet")
+                          : m_editor->isDirty() ? tr("%1 (unsaved changes)").arg(native)
+                                                : tr("%1 (saved)").arg(native));
         fileName->setToolTip(QDir::toNativeSeparators(path));
     };
     connect(m_editor, &PatchEditor::changed, this, syncTitle);
@@ -369,9 +395,8 @@ HubWindow::HubWindow()
     m_splitter->restoreState(settings.value(QStringLiteral("splitter")).toByteArray());
     m_splitter->setChildrenCollapsible(false); // after restoreState, which restores it too: only Log hides the log
     m_logAction->setChecked(settings.value(QStringLiteral("logVisible")).toBool());
-    const int page = qBound(0, settings.value(QStringLiteral("page")).toInt(), sidebar->count() - 1);
-    sidebar->setCurrentRow(page);
-    showPage(page);
+    sidebar->setCurrentRow(StartPage);
+    showPage(StartPage);
 }
 
 QWidget *HubWindow::buildTab()
@@ -429,38 +454,81 @@ QWidget *HubWindow::buildTab()
     return w;
 }
 
+QWidget *HubWindow::startTab(const std::function<void(int)> &showPage)
+{
+    auto *w = new QWidget;
+    auto *layout = new QVBoxLayout(w);
+    auto choice = [layout, showPage](const QString &title, const QString &text, const QString &button, int page) {
+        auto *card = new Card;
+        auto *cardLayout = new QVBoxLayout(card);
+        auto *heading = new QLabel(title);
+        QFont bold = heading->font();
+        bold.setBold(true);
+        heading->setFont(bold);
+        cardLayout->addWidget(heading);
+        auto *body = new QLabel(text);
+        body->setWordWrap(true);
+        cardLayout->addWidget(body);
+        auto *go = new QPushButton(button);
+        connect(go, &QPushButton::clicked, card, [showPage, page] { showPage(page); });
+        cardLayout->addWidget(go, 0, Qt::AlignRight);
+        layout->addWidget(card);
+    };
+    choice(tr("Patch my own autoloader"),
+           tr("You have an original autoloader (.exe). Choose what to change in Patches, then Build makes a patched "
+              "OS and a patched radio autoloader, and Flash puts them on the phone."),
+           tr("Choose patches"), PatchesPage);
+    choice(tr("Use a prebuilt autoloader"),
+           tr("You already have patched autoloaders: a file ending in _os.exe and one ending in _radio.exe. "
+              "Nothing to build, go straight to Flash."),
+           tr("Choose files to flash"), FlashPage);
+    layout->addStretch();
+    return w;
+}
+
 QWidget *HubWindow::flashTab()
 {
     auto *w = new QWidget;
     auto *layout = new QVBoxLayout(w);
-    auto *buttons = new QHBoxLayout;
-    buttons->addStretch();
-    buttons->addWidget(startButton(tr("Device info"), [this] { runBb10mt({QStringLiteral("info")}, QDir::homePath()); }));
     auto *card = new Card;
     layout->addWidget(card);
-#ifdef Q_OS_WIN
     auto *form = new QFormLayout(card);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-    auto picker = [this, form](const QString &label) {
+    auto picker = [this, form](const QString &label, const QString &hint, auto picked) {
         auto *edit = new QLineEdit;
-        form->addRow(label, browseRow(edit, this, [this, edit, label] {
+        edit->setPlaceholderText(hint);
+        form->addRow(label, browseRow(edit, this, [this, edit, label, picked] {
                          const QString path = QFileDialog::getOpenFileName(this, label, edit->text(),
                                                                            tr("Autoloaders (*.exe);;All files (*)"));
-                         if (!path.isEmpty())
-                             edit->setText(QDir::toNativeSeparators(path));
+                         if (path.isEmpty())
+                             return;
+                         edit->setText(QDir::toNativeSeparators(path));
+                         picked(path);
                      }));
         return edit;
     };
-    m_osLoader = picker(tr("OS autoloader:"));
-    m_radioLoader = picker(tr("Radio autoloader:"));
+    m_osLoader = picker(tr("OS autoloader:"), tr("<name>_os.exe"), [this](const QString &path) {
+        // Its radio is usually beside it
+        static const QLatin1String suffix("_os.exe");
+        const QString radio = path.chopped(qMin(path.size(), suffix.size())) + QStringLiteral("_radio.exe");
+        if (path.endsWith(suffix, Qt::CaseInsensitive) && QFileInfo(radio).isFile())
+            m_radioLoader->setText(QDir::toNativeSeparators(radio));
+    });
+    m_radioLoader = picker(tr("Radio autoloader:"), tr("<name>_radio.exe"), [](const QString &) {});
+    layout->addWidget(note(tr("Build fills these in. For prebuilt autoloaders, choose the files yourself.")));
 
+    auto *buttons = new QHBoxLayout;
+    buttons->addStretch();
+    buttons->addWidget(startButton(tr("Device info"), [this] { runBb10mt({QStringLiteral("info")}, QDir::homePath()); }));
+#ifdef Q_OS_WIN
+    // The autoloaders flash by themselves here, one at a time
     auto flash = [this](QLineEdit *edit, const QString &what, bool os) {
         const QString exe = edit->text().trimmed();
         if (!QFileInfo(exe).isFile()) {
             QMessageBox::warning(this, tr("Flash"), tr("Choose the %1 autoloader first.").arg(what));
             return;
         }
-        if (!confirmFlash(this, what, tr("the autoloader")))
+        if (!confirmFlash(this, {exe}, tr("the autoloader")))
             return;
         run(exe, {}, QFileInfo(exe).absolutePath(), true, [this, os](int, bool crashed) {
             if (os && !crashed)
@@ -471,58 +539,51 @@ QWidget *HubWindow::flashTab()
     buttons->addWidget(startButton(tr("Flash radio"), [this, flash] { flash(m_radioLoader, tr("radio"), false); }));
     QPushButton *primary = startButton(tr("Flash OS"), [this, flash] { flash(m_osLoader, tr("OS"), true); });
 #else
-    m_flashList = new QListWidget;
-    m_flashList->setAttribute(Qt::WA_MacShowFocusRect, false);
-    m_flashList->setFrameShape(QFrame::NoFrame);
-    m_flashList->viewport()->setAutoFillBackground(false); // on the card
-    auto *add = new QPushButton(tr("Add…"));
-    connect(add, &QPushButton::clicked, this, [this] {
-        const QStringList files = QFileDialog::getOpenFileNames(this, tr("Files to flash"), QString(),
-                                                                tr("Bundles (*.signed *.unsigned *.exe);;All files (*)"));
-        for (const QString &f : files)
-            m_flashList->addItem(QDir::toNativeSeparators(f));
-    });
-    auto *remove = new QPushButton(tr("Remove"));
-    connect(remove, &QPushButton::clicked, this, [this] { delete m_flashList->currentItem(); });
-    auto *listButtons = new QVBoxLayout;
-    listButtons->addWidget(add);
-    listButtons->addWidget(remove);
-    listButtons->addStretch();
-    auto *listRow = new QHBoxLayout(card);
-    listRow->addWidget(m_flashList);
-    listRow->addLayout(listButtons);
-    layout->addWidget(note(tr("Which files bb10mt flash expects (the OS .unsigned and radio .signed bundles, "
-                              "or the _os.exe) still needs confirming on a device.")));
-
-    QPushButton *primary = startButton(tr("Flash"), [this] {
-        QStringList files;
-        for (int i = 0; i < m_flashList->count(); ++i)
-            files << m_flashList->item(i)->text();
-        if (files.isEmpty()) {
-            QMessageBox::warning(this, tr("Flash"), tr("Add the files to flash first."));
-            return;
-        }
-        for (const QString &f : std::as_const(files)) {
-            if (f.contains(u',')) {
-                QMessageBox::warning(this, tr("Flash"),
-                                     tr("bb10mt takes the files as a comma-separated list, so a path can't "
-                                        "contain a comma:\n%1")
-                                         .arg(f));
-                return;
-            }
-        }
-        if (confirmFlash(this, tr("OS/radio"), QStringLiteral("bb10mt")))
-            runBb10mt({QStringLiteral("flash"), QStringLiteral("-i"), files.join(u',')}, QDir::homePath());
-    });
+    QPushButton *primary = startButton(tr("Flash"), [this] { flash(); });
 #endif
     primary->setDefault(true);
     buttons->addWidget(primary);
-#ifdef Q_OS_WIN
     layout->addStretch();
-#endif
     layout->addLayout(buttons);
     return w;
 }
+
+#ifndef Q_OS_WIN
+void HubWindow::flash()
+{
+    QStringList files; // the OS first
+    for (const QLineEdit *edit : {m_osLoader, m_radioLoader}) {
+        const QString path = edit->text().trimmed();
+        if (path.isEmpty())
+            continue; // only one of the two is fine
+        QString problem;
+        if (!QFileInfo(path).isFile())
+            problem = tr("This file doesn't exist:\n%1").arg(path);
+        else if (path.contains(u','))
+            problem = tr("bb10mt takes the files as a comma-separated list, so a path can't contain a comma:\n%1").arg(path);
+        if (!problem.isEmpty()) {
+            QMessageBox::warning(this, tr("Flash"), problem);
+            return;
+        }
+        files << path;
+    }
+    if (files.isEmpty()) {
+        QMessageBox::warning(this, tr("Flash"), tr("Choose the OS autoloader, the radio autoloader or both first."));
+        return;
+    }
+    if (!confirmFlash(this, files, QStringLiteral("bb10mt")))
+        return;
+    runBb10mt({QStringLiteral("flash"), QStringLiteral("-i"), files.join(u',')}, QDir::homePath(),
+              [this](int code, bool crashed) {
+                  if (crashed)
+                      return;
+                  log(code == 0 ? tr("Flash finished: bb10mt reported no error.")
+                                : tr("Flash failed: bb10mt exited with code %1. Read the lines above before "
+                                     "you try again.")
+                                      .arg(code));
+              });
+}
+#endif
 
 QWidget *HubWindow::consoleTab()
 {
@@ -616,38 +677,29 @@ void HubWindow::build()
     if (m_compact->isChecked())
         args << QStringLiteral("-c");
     // cwd = patch.txt's folder, so relative push sources resolve
-    runBb10mt(args, QFileInfo(m_editor->filePath()).absolutePath(), [this, out](int code, bool crashed) {
+    runBb10mt(args, QFileInfo(m_editor->filePath()).absolutePath(), [this, out, loader](int code, bool crashed) {
         if (crashed)
             return;
         log(batchResult(code));
         if (code == 0)
-            builtInto(out);
+            builtInto(out, QFileInfo(loader).completeBaseName());
     });
 }
 
-void HubWindow::builtInto(const QString &outDir)
+void HubWindow::builtInto(const QString &outDir, const QString &name)
 {
-    const QDir dir(outDir);
-    const QStringList os = dir.entryList({QStringLiteral("*_os.exe")}, QDir::Files);
-    const QStringList radio = dir.entryList({QStringLiteral("*_radio.exe")}, QDir::Files);
-    const QStringList built = os + radio;
-    log(tr("Built autoloaders: %1").arg(built.isEmpty() ? tr("none found") : built.join(QStringLiteral(", "))));
-#ifdef Q_OS_WIN
-    if (!os.isEmpty())
-        m_osLoader->setText(QDir::toNativeSeparators(dir.filePath(os.first())));
-    if (!radio.isEmpty())
-        m_radioLoader->setText(QDir::toNativeSeparators(dir.filePath(radio.first())));
-#else
-    m_flashList->clear();
-    const auto bundles = dir.entryInfoList({QStringLiteral("*.unsigned"), QStringLiteral("*.signed")}, QDir::Files,
-                                           QDir::Name);
-    for (const QFileInfo &fi : bundles) {
-        if (fi.suffix() == QLatin1String("unsigned") || fi.size() < 100 * 1024 * 1024)
-            m_flashList->addItem(QDir::toNativeSeparators(fi.absoluteFilePath()));
-    }
-    log(m_flashList->count() ? tr("Flash now lists %1 bundle(s) from the output folder.").arg(m_flashList->count())
-                             : tr("No .unsigned/.signed bundles in the output folder: add the files to flash by hand."));
-#endif
+    // By exact name: the folder may hold other builds
+    QStringList built;
+    auto use = [&](QLineEdit *edit, const QString &suffix) {
+        const QFileInfo file(QDir(outDir), name + suffix);
+        edit->setText(file.isFile() ? QDir::toNativeSeparators(file.absoluteFilePath()) : QString());
+        if (file.isFile())
+            built << file.fileName();
+    };
+    use(m_osLoader, QStringLiteral("_os.exe"));
+    use(m_radioLoader, QStringLiteral("_radio.exe"));
+    log(built.isEmpty() ? tr("No built autoloaders found in the output folder.")
+                        : tr("Built %1. Flash has them filled in.").arg(built.join(QStringLiteral(", "))));
 }
 
 void HubWindow::log(const QString &text)
@@ -762,6 +814,5 @@ void HubWindow::closeEvent(QCloseEvent *e)
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("splitter"), m_splitter->saveState());
     settings.setValue(QStringLiteral("logVisible"), m_logAction->isChecked());
-    settings.setValue(QStringLiteral("page"), m_pages->currentIndex());
     e->accept();
 }

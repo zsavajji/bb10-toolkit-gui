@@ -12,7 +12,6 @@ class QAction;
 class QCheckBox;
 class QLabel;
 class QLineEdit;
-class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
 class QSplitter;
@@ -29,6 +28,7 @@ protected:
     void mousePressEvent(QMouseEvent *e) override;
 
 private:
+    QWidget *startTab(const std::function<void(int)> &showPage);
     QWidget *buildTab();
     QWidget *flashTab();
     QWidget *consoleTab();
@@ -38,7 +38,10 @@ private:
              std::function<void(int, bool)> after = {});
     void runBb10mt(const QStringList &args, const QString &workDir, std::function<void(int, bool)> after = {});
     void build();
-    void builtInto(const QString &outDir);
+    void builtInto(const QString &outDir, const QString &name);
+#ifndef Q_OS_WIN
+    void flash();
+#endif
     void log(const QString &text);
     void setBusy(bool busy);
     bool confirmStop();
@@ -62,11 +65,7 @@ private:
     QLineEdit *m_patchPath;
     QLineEdit *m_outDir;
     QCheckBox *m_compact;
-#ifdef Q_OS_WIN
     QLineEdit *m_osLoader;
     QLineEdit *m_radioLoader;
-#else
-    QListWidget *m_flashList;
-#endif
     QLineEdit *m_consoleArgs;
 };
